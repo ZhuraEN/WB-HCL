@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - Python < 3.9
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import suncalc  # noqa: E402
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = pathlib.Path(os.environ.get("WB_HCL_DATA", APP_DIR.parent))
@@ -196,6 +196,8 @@ class Registry:
             m = json.loads(payload) if payload else {}
         except ValueError:
             return
+        if isinstance(m, dict) and m.get("driver"):
+            d["driver"] = m["driver"]
         t = m.get("title") if isinstance(m, dict) else None
         if isinstance(t, dict):
             d["title"] = t.get("ru") or t.get("en") or d["title"]
@@ -263,6 +265,23 @@ def cct_scale(name: str, meta: dict) -> str | None:
     return None
 
 
+def round_kelvin(k: float) -> int:
+    """The roundest kelvin value the lamp stores as the same integer mirek.
+
+    DALI DT8 keeps colour temperature in whole mirek, so 1800 K becomes 556 mirek and is
+    reported back as 1798 K. Any value in that mirek's band is the same setting for the lamp.
+    """
+    m = round(1e6 / k)
+    if m <= 1:
+        return int(round(k))
+    lo, hi = 1e6 / (m + 0.5), 1e6 / (m - 0.5)
+    for step in (100, 50, 10):
+        c = math.ceil(lo / step) * step
+        if c < hi:
+            return int(c)
+    return int(round(k))
+
+
 def describe_lamp(dev: dict) -> dict | None:
     """Work out how to drive a device as a CCT lamp; None if it is not one."""
     controls = dev.get("controls", {})
@@ -290,6 +309,9 @@ def describe_lamp(dev: dict) -> dict | None:
     else:
         hw_min = lo if lo else 1000
         hw_max = hi if hi else 10000
+
+    if scale != "mired" and dev.get("driver") == "wb-mqtt-dali":
+        hw_min, hw_max = round_kelvin(hw_min), round_kelvin(hw_max)
 
     power_ctl, power_kind = None, None
     for n in POWER_NAMES:
