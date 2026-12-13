@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - Python < 3.9
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import suncalc  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = pathlib.Path(os.environ.get("WB_HCL_DATA", APP_DIR.parent))
@@ -69,6 +69,10 @@ STARTUP_SETTLE_S = 3       # wait for retained topics before the first send
 ECHO_TTL_S = 5             # our own /on commands come back to us; ignore them for this long
 TOL_MIRED = 4              # readback tolerance (DALI stores mirek as an integer)
 TOL_K = 20
+# DALI DT8: the driver follows a colour write with ACTIVATE, which stops a running
+# brightness fade. So no colour command goes out while the lamp is changing brightness:
+# after a power or level change we wait until it has been quiet this long.
+SETTLE_S = 4
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stdout)
 log = logging.getLogger("wb-hcl")
@@ -297,11 +301,14 @@ def describe_lamp(dev: dict) -> dict | None:
             if n in controls and controls[n].get("type") in ("value", "range", "dimmer"):
                 power_ctl, power_kind = n, "level"
                 break
+    level_ctl = next((n for n in LEVEL_NAMES if n in controls
+                      and controls[n].get("type") in ("value", "range", "dimmer")), None)
     steps = [n for n, m in controls.items() if m.get("type") == "pushbutton" and STEP_NAME.search(n)]
     return {
         "set_control": set_ctl, "read_control": read_ctl, "scale": scale,
         "hw_min": int(round(hw_min)), "hw_max": int(round(hw_max)),
-        "power_control": power_ctl, "power_kind": power_kind, "step_controls": steps,
+        "power_control": power_ctl, "power_kind": power_kind, "level_control": level_ctl,
+        "step_controls": steps,
     }
 
 
@@ -313,6 +320,9 @@ class LampRT:
         self.last_sent_k: float | None = None
         self.last_sent_at = 0.0
         self.grace_until = 0.0
+        self.hold_until = 0.0      # brightness is changing: no colour command before this
+        self.pending = False       # a colour command waits for hold_until
+        self.level: str | None = None
         self.manual = False
         self.manual_reason = ""
         self.manual_at: float | None = None
@@ -331,6 +341,7 @@ class Service:
         self.mqtt: aiomqtt.Client | None = None
         self.stop = asyncio.Event()
         self.wake = asyncio.Event()
+        self.wake_soon = asyncio.Event()   # a lamp's hold started: recompute the timer
         self.ready = False            # retained state has arrived after connecting
         self.echo: dict[str, list] = {}
         self.smooth_k: float | None = None
@@ -664,15 +675,33 @@ class Service:
             return
         if not force and rt.last_sent_k is not None and abs(k - rt.last_sent_k) < max(1, int(self.hcl["step_k"])):
             return
+        now = time.monotonic()
+        if now < rt.hold_until:
+            rt.pending = True          # sent by timer_loop once the brightness has settled
+            return
+        rt.pending = False
         value = str(int(round(1e6 / k))) if info["scale"] == "mired" else str(int(round(k)))
         topic = f"/devices/{lamp_id}/controls/{info['set_control']}/on"
-        now = time.monotonic()
         self.echo.setdefault(topic, []).append((value, now))
         rt.last_sent_k = float(int(round(k)))
         rt.last_sent_at = now
         rt.grace_until = now + float(self.hcl["grace_s"])
         log.debug("%s <- %s", topic, value)
         await self.pub(topic, value, retain=False)
+
+    def hold(self, lamp_id: str) -> None:
+        """Brightness is changing: keep colour commands back until it settles."""
+        rt = self.rt_of(lamp_id)
+        rt.hold_until = max(rt.hold_until, time.monotonic() + SETTLE_S)
+        rt.pending = True
+        self.wake_soon.set()
+
+    async def send_settled(self) -> None:
+        now = time.monotonic()
+        for lamp_id, rt in list(self.rt.items()):
+            if rt.pending and now >= rt.hold_until:
+                rt.pending = False
+                await self.send_lamp(lamp_id, force=True)
 
     async def hcl_tick(self, force: bool = False) -> None:
         self.target_k = self.compute_target() if self.located() else None
@@ -776,6 +805,8 @@ class Service:
         meta = self.reg.devices[dev_id]["controls"].get(ctl, {})
         if ctl == info["set_control"] or ctl in info["step_controls"] or cct_scale(ctl, meta):
             await self.set_manual(dev_id, f"команда {ctl} = {payload or '—'}")
+        else:
+            self.hold(dev_id)          # on/off, level, scene, up/down: a fade may be starting
 
     async def on_lamp_value(self, lamp_id: str, ctl: str, payload: str) -> None:
         info = self.lamp_info(lamp_id)
@@ -790,14 +821,16 @@ class Service:
                 v = parse_num(payload)
                 new_on = v is not None and v > 0
             prev, rt.on = rt.on, new_on
-            if prev is True and not new_on:
-                if rt.manual:
-                    await self.set_auto(lamp_id, "лампа выключена")
-                else:
-                    await self.send_lamp(lamp_id, force=True)
-            elif prev is False and new_on:
-                rt.grace_until = now + float(self.hcl["grace_s"])
-                await self.send_lamp(lamp_id, force=True)
+            if prev is not None and prev != new_on:
+                self.hold(lamp_id)
+            if prev is True and not new_on and rt.manual:
+                await self.set_auto(lamp_id, "лампа выключена")
+            if ctl != info["level_control"]:
+                return
+        if ctl == info["level_control"]:
+            prev_level, rt.level = rt.level, payload
+            if prev_level is not None and prev_level != payload:
+                self.hold(lamp_id)
             return
         if ctl not in (info["read_control"], info["set_control"]):
             return
@@ -810,7 +843,7 @@ class Service:
         if not self.ready or not self.lamp_active(lamp_id) or rt.manual or rt.last_sent_k is None:
             return
         is_on = rt.on if info["power_control"] else True
-        if not is_on:
+        if not is_on or now < rt.hold_until:
             return
         expected = rt.last_sent_k
         if close_enough(k, expected):
@@ -848,11 +881,17 @@ class Service:
             if now >= next_hcl:
                 await self.hcl_tick()
                 next_hcl = now + max(10, int(self.hcl["interval_s"]))
-            timeout = max(0.5, min(next_sun, next_hcl) - time.monotonic())
-            try:
-                await asyncio.wait_for(self.wake.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                pass
+            await self.send_settled()
+            due = min(next_sun, next_hcl)
+            held = [rt.hold_until for rt in self.rt.values() if rt.pending]
+            if held:
+                due = min(due, min(held) + 0.1)
+            timeout = max(0.2, due - time.monotonic())
+            self.wake_soon.clear()
+            waits = [asyncio.ensure_future(self.wake.wait()), asyncio.ensure_future(self.wake_soon.wait())]
+            await asyncio.wait(waits, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            for w in waits:
+                w.cancel()
             if self.wake.is_set():
                 self.wake.clear()
                 next_sun = next_hcl = 0.0
