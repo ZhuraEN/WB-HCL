@@ -1,0 +1,9 @@
+{
+  "internalPort": @PORT@,
+  "externalPort": @EXTPORT@,
+  "auth": true,
+  "role": "admin",
+  "menu": {
+    "title": {"ru": "Освещение HCL", "en": "HCL lighting"}
+  }
+}

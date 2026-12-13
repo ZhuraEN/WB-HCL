@@ -1,0 +1,20 @@
+[Unit]
+Description=wb-hcl: Human Centric Lighting and astronomical data for Wiren Board (with web UI)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+Environment=WB_HCL_DATA=@DIR@
+Environment=WB_HCL_PORT=@PORT@
+ExecStart=@DIR@/venv/bin/python3 @DIR@/app/hcl_bridge.py
+# /run/wb-hcl keeps the chart history in RAM across service restarts
+RuntimeDirectory=wb-hcl
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
