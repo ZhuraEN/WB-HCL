@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import json
 import logging
 import math
@@ -80,6 +81,7 @@ ECHO_TTL_S = 5             # our own /on commands come back to us; ignore them f
 TOL_MIRED = 4              # readback tolerance (DALI stores mirek as an integer)
 TOL_K = 20
 DALI_RPC = "/rpc/v1/wb-mqtt-dali/Editor"
+DB_RPC = "/rpc/v1/db_logger/history"   # wb-mqtt-db: Wiren Board's own value history
 RPC_TIMEOUT_S = 20
 DALI_REFRESH_DELAY_S = 10  # batch the meta updates of a bus rescan into one RPC pass
 MASK_2BYTES = 0xFFFF       # DALI "value not set"
@@ -985,6 +987,9 @@ class Service:
                 fut.set_result(msg.get("result"))
 
     async def dali_rpc(self, method: str, params: dict):
+        return await self.rpc(DALI_RPC, method, params)
+
+    async def rpc(self, base: str, method: str, params: dict):
         client = self.mqtt
         if client is None:
             raise RuntimeError("no MQTT connection")
@@ -993,11 +998,59 @@ class Service:
         fut = asyncio.get_running_loop().create_future()
         self.rpc_wait[rid] = fut
         try:
-            await client.publish(f"{DALI_RPC}/{method}/{self.rpc_id}",
+            await client.publish(f"{base}/{method}/{self.rpc_id}",
                                  json.dumps({"id": rid, "params": params}))
             return await asyncio.wait_for(fut, RPC_TIMEOUT_S)
         finally:
             self.rpc_wait.pop(rid, None)
+
+    # ---- chart history from wb-mqtt-db ------------------------------------------
+    # Our own history is in RAM and starts empty after a reboot or for a sensor chosen just now.
+    # Wiren Board logs every channel anyway, so the missing part of the day is taken from there:
+    # what HCL published (hcl/colour_temperature) and the outdoor light sensor.
+    def schedule_backfill(self, k: bool = True, lux: bool = True) -> None:
+        asyncio.create_task(self.backfill(k, lux))
+
+    async def db_values(self, dev: str, ctl: str, since: float) -> list:
+        res = await self.rpc(DB_RPC, "get_values", {
+            "channels": [[dev, ctl]], "timestamp": {"gt": int(since)}, "limit": 10000, "ver": 1})
+        out = []
+        for v in (res or {}).get("values", []):
+            x = features.num(v.get("v"))
+            if x is not None and v.get("t") is not None:
+                out.append((float(v["t"]), x))
+        return out
+
+    @staticmethod
+    def merge_history(own: list, db: list, gap_s: float = 150) -> list:
+        """Our points stay; a database point is added where we have nothing within gap_s."""
+        times = sorted(t for t, _ in own)
+        add = []
+        for t, v in db:
+            i = bisect.bisect_left(times, t)
+            near = [times[j] for j in (i - 1, i) if 0 <= j < len(times)]
+            if all(abs(t - x) > gap_s for x in near):
+                add.append((t, v))
+        return sorted(own + add)
+
+    async def backfill(self, k: bool, lux: bool) -> None:
+        since = time.time() - 86400
+        try:
+            if k:
+                db = await self.db_values(HCL_DEV, "colour_temperature", since)
+                self.history = self.merge_history(self.history, [(t, int(v)) for t, v in db])
+                log.info("Chart history: %d colour point(s) from wb-mqtt-db", len(db))
+            ctl = self.features.outdoor().get("control")
+            if lux and ctl:
+                dev, _, c = ctl.partition("/")
+                db = await self.db_values(dev, c, since)
+                if self.features.outdoor().get("control") == ctl:
+                    self.lux_history = self.merge_history(self.lux_history, db)
+                log.info("Chart history: %d light point(s) from wb-mqtt-db", len(db))
+            self.history_saved_at = 0.0
+            self.save_history_later()
+        except (asyncio.TimeoutError, RuntimeError) as e:
+            log.info("No history from wb-mqtt-db: %s", e or "no reply")
 
     def schedule_dali_refresh(self) -> None:
         if self.dali_task and not self.dali_task.done():
@@ -1092,6 +1145,7 @@ class Service:
             ("/devices/+/controls/+/meta", 0), ("/devices/+/controls/+/meta/+", 0),
             ("/devices/+/controls/+", 0), ("/devices/+/controls/+/on", 0),
             (f"{DALI_RPC}/+/{self.rpc_id}/reply", 0),
+            (f"{DB_RPC}/+/{self.rpc_id}/reply", 0),
         ])
         msg_task = asyncio.create_task(self.message_loop(client))
         await asyncio.sleep(STARTUP_SETTLE_S)
@@ -1108,6 +1162,7 @@ class Service:
         await self.publish_hcl_device()
         self.ready = True
         self.schedule_dali_refresh()
+        self.schedule_backfill()
         for rt in self.rt.values():
             rt.last_sent_k = None  # resend everything after a (re)connect
         self.wake.set()
@@ -1412,9 +1467,11 @@ class Service:
         o = self.features.outdoor()
         ctl = str(b.get("control") or "").strip()
         ctl = ctl if "/" in ctl else None
-        if ctl != o.get("control"):
-            self.lux_history = []
+        changed = ctl != o.get("control")
         o["control"] = ctl
+        if changed:
+            self.lux_history = []
+            self.schedule_backfill(k=False)
         for k, lo, hi in (("dark_lux", 0, 100000), ("bright_lux", 0, 200000)):
             v = features.num(b.get(k))
             if v is not None:

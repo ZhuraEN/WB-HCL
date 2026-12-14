@@ -110,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/ZhuraEN/WB-HCL/main/install.sh | ba
 |---|---|
 | `/mnt/data/wb-hcl/config.json` | настройки (координаты, кривая, лампы, будильники, подсветка) |
 | `/mnt/data/wb-hcl/state.json` | какие лампы сейчас в ручном режиме; идущий рассвет переживает перезапуск сервиса |
-| `/run/wb-hcl/history.json` | история для графика: цветовая температура и освещённость (в памяти, не изнашивает eMMC) |
+| `/run/wb-hcl/history.json` | история для графика: цветовая температура и освещённость (в памяти, не изнашивает eMMC); после перезагрузки или выбора нового датчика недостающее за сутки берётся из истории Wiren Board (wb-mqtt-db) |
 | `/etc/systemd/system/wb-hcl.service` | сервис |
 | `/etc/wb-homeui/gates.d/hcl.json` | пункт меню и порт с авторизацией |
 
