@@ -81,7 +81,9 @@ ECHO_TTL_S = 5             # our own /on commands come back to us; ignore them f
 TOL_MIRED = 4              # readback tolerance (DALI stores mirek as an integer)
 TOL_K = 20
 DALI_RPC = "/rpc/v1/wb-mqtt-dali/Editor"
-DB_RPC = "/rpc/v1/db_logger/history"   # wb-mqtt-db: Wiren Board's own value history
+DB_RPC = "/rpc/v1/db_logger/history"
+# DALI "Fade Time" setting (0…15) in seconds, as wb-mqtt-dali lists it
+DALI_FADE_S = [0, 0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.7, 8.0, 11.3, 16.0, 22.6, 32.0, 45.3, 64.0, 90.5]   # wb-mqtt-db: Wiren Board's own value history
 RPC_TIMEOUT_S = 20
 DALI_REFRESH_DELAY_S = 10  # batch the meta updates of a bus rescan into one RPC pass
 MASK_2BYTES = 0xFFFF       # DALI "value not set"
@@ -387,6 +389,7 @@ class Service:
         self.rpc_seq = 0
         self.rpc_wait: dict[int, asyncio.Future] = {}
         self.phys: dict[str, tuple[int, int]] = {}   # DALI lamp/group id -> physical K range
+        self.dali_fade: dict[str, tuple[float, float]] = {}   # DALI lamp/group id -> (min, max) fade time, s
         self.dali_task: asyncio.Task | None = None
         self.ready = False            # retained state has arrived after connecting
         self.echo: dict[str, list] = {}
@@ -1070,10 +1073,12 @@ class Service:
             log.debug("wb-mqtt-dali RPC unavailable: %s", e)
             return
         phys: dict[str, tuple[int, int]] = {}
+        fades: dict[str, tuple[float, float]] = {}
         for gw in gateways or []:
             for bus in gw.get("buses", []):
                 members: dict[int, list] = {}
                 every = []
+                fade_members: dict[str, list] = {}
                 for d in bus.get("devices", []):
                     try:
                         res = await self.dali_rpc("GetDevice", {"deviceId": d["id"]})
@@ -1081,6 +1086,13 @@ class Service:
                         log.debug("GetDevice %s: %s", d.get("name"), e)
                         continue
                     cfg = (res or {}).get("config", {})
+                    ft = cfg.get("fade_time")
+                    if cfg.get("mqtt_id") and isinstance(ft, int) and 0 <= ft < len(DALI_FADE_S):
+                        f = DALI_FADE_S[ft]
+                        fades[cfg["mqtt_id"]] = (f, f)
+                        fade_members.setdefault(f"{bus['id']}_broadcast", []).append(f)
+                        for g in d.get("groups", []):
+                            fade_members.setdefault(f"{bus['id']}_group_{int(g):02d}", []).append(f)
                     tc = cfg.get("tc_limits") or {}
                     cool, warm = tc.get("tc_physical_coolest"), tc.get("tc_physical_warmest")
                     if not cfg.get("mqtt_id") or not cool or not warm or MASK_2BYTES in (cool, warm) or cool >= warm:
@@ -1099,7 +1111,10 @@ class Service:
                         phys[f"{bus['id']}_group_{int(g):02d}"] = c
                 if every and common(every):
                     phys[f"{bus['id']}_broadcast"] = common(every)
+                for gid, fs in fade_members.items():
+                    fades[gid] = (min(fs), max(fs))
         self.phys = phys
+        self.dali_fade = fades
         log.debug("DALI physical ranges: %s", phys)
 
     # -- loops --

@@ -290,7 +290,7 @@
 
   <div class="sec"><h2>Вежливая подсветка</h2></div>
   <div class="card fx-list">
-    <p class="hint">Ночной свет по датчику движения: выключенные лампы включаются на небольшую тёплую яркость и гаснут, когда движения нет.
+    <p class="hint">Ночной свет по датчику движения: выключенные лампы плавно разгораются до небольшой тёплой яркости и плавно гаснут, когда движения нет.
       Лампы, которые уже горят, не трогаются; если вы сами измените яркость или выключите лампу, подсветка её больше не выключит.</p>
     <div id="nights"></div>
     <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addNight">Добавить подсветку</button></div>
@@ -1002,7 +1002,7 @@ function renderNights() {
     return `<div class="lamp" data-id="${esc(n.id)}">
       <div>
         <div class="name"><span>${esc(n.name)}</span>${n.enabled ? "" : `<span class="tag">выключена</span>`}${state}</div>
-        <div class="meta">${esc(per(n))} · ${n.level} % · ${n.colour_k ? n.colour_k + " K" : "самый тёплый оттенок"} · гаснет через ${n.timeout_s} с без движения</div>
+        <div class="meta">${esc(per(n))} · ${n.level} % · ${n.colour_k ? n.colour_k + " K" : "самый тёплый оттенок"} · гаснет через ${n.timeout_s} с без движения </div>
         <div class="meta">Датчики: ${n.sensors.map(x => esc(ctlTitle(x.control))).join(", ")}</div>
         <div class="meta">Лампы: ${n.lamps.map(x => esc(lightTitle(x))).join(", ")}</div>
         <div class="row small muted">${n.in_period ? "Сейчас работает" : "Сейчас не работает: вне заданного времени"}${n.last_motion ? " · последнее движение в " + hm(n.last_motion) : ""}</div>
@@ -1040,10 +1040,11 @@ const closeFx = () => { $("fx").hidden = true; document.body.classList.remove("o
 $("fxCancel").onclick = closeFx;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("fx").hidden) closeFx(); });
 
-function lampPicks(selected) {
+const fadeText = f => !f ? "" : (f[0] === f[1] ? comma(f[0], 1) : comma(f[0], 1) + "–" + comma(f[1], 1)) + " с";
+function lampPicks(selected, showFade) {
   if (!S.lights.length) return `<div class="muted">Не найдено ламп, у которых можно задать яркость.</div>`;
   return `<div class="picks">${S.lights.map(l => `<label class="check"><input type="checkbox" name="lamp" value="${esc(l.id)}" ${selected.includes(l.id) ? "checked" : ""}>
-    <span>${esc(l.title)}${l.cct ? ` <span class="muted small">· оттенок</span>` : ""}</span></label>`).join("")}</div>`;
+    <span>${esc(l.title)}${l.cct ? ` <span class="muted small">· оттенок</span>` : ""}${showFade && l.dali ? ` <span class="muted small">· DALI, переход ${l.fade ? fadeText(l.fade) : "?"}</span>` : ""}</span></label>`).join("")}</div>`;
 }
 const seg = (name, opts, cur) => `<div class="seg" data-seg="${name}">${opts.map(([v, t]) => `<button type="button" data-v="${v}" class="${v === cur ? "on" : ""}">${t}</button>`).join("")}</div>`;
 const segVal = name => ($("fxBody").querySelector(`[data-seg=${name}] .on`) || {}).dataset?.v;
@@ -1109,7 +1110,7 @@ const sensorRow = s => `<div class="sensor"><input type="text" list="motionList"
 
 function editNight(n) {
   fxKind = "night"; fxId = n ? n.id : null;
-  n = Object.assign({ name:"Подсветка", enabled:true, sensors:[{}], lamps:[], level:10, colour_k:null, period:"dark", from:"23:00", to:"07:00", timeout_s:120 }, n || {});
+  n = Object.assign({ name:"Подсветка", enabled:true, sensors:[{}], lamps:[], level:10, colour_k:null, period:"dark", from:"23:00", to:"07:00", timeout_s:120, fade_in_s:3, fade_out_s:5 }, n || {});
   $("fxTitle").textContent = fxId ? "Подсветка: " + n.name : "Новая подсветка";
   $("fxBody").innerHTML = `
     <section><h2>Датчики движения</h2>
@@ -1131,10 +1132,14 @@ function editNight(n) {
         ${frow("Яркость", `<input type="number" id="f_level" value="${n.level}" min="1" max="100" step="1">`, "%")}
         ${frow("Оттенок", `<input type="number" id="f_k" value="${n.colour_k ?? ""}" min="1000" max="10000" step="100" placeholder="самый тёплый">`, "K", "Для ламп с оттенком. Пусто — самый тёплый")}
         ${frow("Погасить через", `<input type="number" id="f_to_s" value="${n.timeout_s}" min="10" max="3600" step="10">`, "с", "После последнего движения")}
+        ${frow("Разгорание", `<input type="number" id="f_fin" value="${n.fade_in_s ?? 3}" min="0" max="60" step="0.5">`, "с", "Для ламп не DALI. 0 — сразу")}
+        ${frow("Угасание", `<input type="number" id="f_fout" value="${n.fade_out_s ?? 5}" min="0" max="60" step="0.5">`, "с", "Для ламп не DALI. 0 — сразу")}
       </div>
       <label class="check"><input type="checkbox" id="f_en" ${n.enabled ? "checked" : ""}> Подсветка включена</label>
     </section>
-    <section><h2>Лампы</h2>${lampPicks(n.lamps)}</section>`;
+    <section><h2>Лампы</h2><p class="hint">Лампы DALI разгораются и гаснут одной командой со своим временем перехода (Fade Time) — его задают
+      в настройках DALI в Wiren Board, так шина не нагружается. Остальные лампы HCL ведёт по шагам за время разгорания и угасания.
+      Движение во время угасания снова разжигает свет.</p>${lampPicks(n.lamps, true)}</section>`;
   syncFx(); openFx();
 }
 
@@ -1152,7 +1157,7 @@ $("fxSave").onclick = async () => {
       const sensors = [...B.querySelectorAll(".sensor")].map(r => ({ control:r.querySelector("[data-f=ctl]").value.trim(), threshold:r.querySelector("[data-f=thr]").value }))
         .filter(x => x.control);
       const night = { name:fv("f_name"), sensors, period:segVal("period"), from:fv("f_from"), to:fv("f_to"), level:fv("f_level"),
-        colour_k:fv("f_k"), timeout_s:fv("f_to_s"), enabled:fc("f_en"), lamps };
+        colour_k:fv("f_k"), timeout_s:fv("f_to_s"), fade_in_s:fv("f_fin"), fade_out_s:fv("f_fout"), enabled:fc("f_en"), lamps };
       await api("/api/night", { action:"save", id:fxId, night });
       toast("Подсветка сохранена");
     }

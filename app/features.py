@@ -8,6 +8,7 @@ back to the user at once and the engine does not touch it again for this run.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -25,6 +26,7 @@ TICK_S = 2                 # engine resolution
 ALARM_MIN_STEP_S = 5       # do not send the ramp faster than this
 SETTLE_S = 12              # a lamp's readback may lag our command this long (DALI fade, polling)
 LEVEL_TOL = 4              # % difference that counts as "someone changed the brightness"
+FADE_STEP_S = 0.5          # night light fades of non-DALI lamps: one brightness command this often
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 # what the sensor pickers offer: motion / presence channels, and light level channels
 MOTION_RE = re.compile(r"motion|occupan|presence|\bpir\b|движени|присутств|занятост", re.I)
@@ -80,6 +82,7 @@ class Owned:
         self.k: float | None = None
         self.sent_at = 0.0            # monotonic time of our last command
         self.at = time.time()
+        self.fading_out = False       # night light: going out smoothly
 
 
 class Features:
@@ -89,6 +92,7 @@ class Features:
         self.alarm_rt: dict[str, dict] = {}   # id -> {"date", "lamps": [...], "released": set, "test_until"}
         self.night_rt: dict[str, dict] = {}   # id -> {"last_motion", "lamps": set}
         self.sensor_state: dict[str, bool] = {}
+        self.fades: dict[str, asyncio.Task] = {}   # lamp -> running night light fade
 
     # ---- config ------------------------------------------------------------
     @property
@@ -165,6 +169,9 @@ class Features:
         o = self.owned.pop(lamp_id, None)
         if not o:
             return
+        task = self.fades.pop(lamp_id, None)
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
         log.info("%s: released by %s (%s)", self.svc.reg.title(lamp_id), o.owner, reason)
         kind, _, fid = o.owner.partition(":")
         if kind == "alarm" and fid in self.alarm_rt:
@@ -451,6 +458,69 @@ class Features:
             return a <= t < b if a <= b else (t >= a or t < b)
         return self.is_dark()
 
+    # ---- smooth on / off -------------------------------------------------------
+    def start_fade(self, lamp_id: str, coro) -> None:
+        old = self.fades.pop(lamp_id, None)
+        if old and not old.done():
+            old.cancel()
+        task = asyncio.create_task(coro)
+        self.fades[lamp_id] = task
+        task.add_done_callback(lambda t, k=lamp_id: self.fades.get(k) is t and self.fades.pop(k, None))
+
+    async def fade(self, lamp_id: str, owner: str, to: float, seconds: float, off_at_end: bool = False) -> None:
+        """Brightness from where we left it to `to` in small steps; stops at once if the lamp is not ours."""
+        try:
+            o = self.owned.get(lamp_id)
+            li = self.light(lamp_id)
+            if not o or o.owner != owner or not li:
+                return
+            start = o.level if o.level is not None else 1.0
+            steps = max(1, int(round(seconds / FADE_STEP_S)))
+            for i in range(1, steps + 1):
+                if self.owner_of(lamp_id) != owner:
+                    return      # someone took the lamp: it is theirs now
+                level = round(start + (to - start) * i / steps)
+                if level != o.level:
+                    await self.set_level(lamp_id, li, max(1, level))
+                    o.level = max(1, level)
+                    o.sent_at = time.monotonic()
+                if i < steps:
+                    await asyncio.sleep(seconds / steps)
+            if off_at_end and self.owner_of(lamp_id) == owner:
+                await self.power_off(lamp_id, li)
+                await self.release(lamp_id, "движения нет, подсветка выключена", hand_to_hcl=False)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("night light fade %s", lamp_id)
+
+    def is_dali(self, lamp_id: str) -> bool:
+        return (self.svc.reg.devices.get(lamp_id) or {}).get("driver") == "wb-mqtt-dali"
+
+    def dali_fade_s(self, lamp_id: str) -> float:
+        """Longest fade time stored in the lamp (or in a group's members); 0 if unknown."""
+        return (self.svc.dali_fade.get(lamp_id) or (0, 0))[1]
+
+    async def dali_off(self, lamp_id: str, owner: str) -> None:
+        """Level 0 lets a DALI lamp go out with its own fade time (OFF would be instant)."""
+        try:
+            li = self.light(lamp_id)
+            o = self.owned.get(lamp_id)
+            if not li or not o or o.owner != owner:
+                return
+            await self.set_level(lamp_id, li, 0)
+            o.level = 0
+            o.sent_at = time.monotonic()
+            await asyncio.sleep(self.dali_fade_s(lamp_id) + 1)
+            if self.owner_of(lamp_id) == owner:
+                await self.release(lamp_id, "движения нет, подсветка выключена", hand_to_hcl=False)
+        except asyncio.CancelledError:
+            pass
+
+    def fading_out(self, lamp_id: str) -> bool:
+        o = self.owned.get(lamp_id)
+        return bool(o and getattr(o, "fading_out", False))
+
     async def on_sensor(self, nl: dict, s: dict, payload) -> None:
         active = self.sensor_active(s, payload)
         key = f"{nl['id']}|{s.get('control')}"
@@ -463,29 +533,57 @@ class Features:
         if was:
             return   # still the same motion: the timer is extended, nothing to send
         now = datetime.now(self.svc.tz())
+        nid, owner = nl["id"], f"night:{nl['id']}"
+        level = float(nl.get("level") or 10)
+        fade_in = max(0.0, float(nl.get("fade_in_s") if nl.get("fade_in_s") is not None else 3))
+        for lamp_id in nl.get("lamps", []):
+            o = self.owned.get(lamp_id)
+            if o and o.owner == owner:
+                if getattr(o, "fading_out", False):     # motion while it was going out: back up
+                    o.fading_out = False
+                    if self.is_dali(lamp_id):
+                        task = self.fades.pop(lamp_id, None)
+                        if task and not task.done():
+                            task.cancel()
+                        li = self.light(lamp_id)
+                        if li:
+                            await self.set_level(lamp_id, li, level)
+                            o.level, o.sent_at = level, time.monotonic()
+                    else:
+                        self.start_fade(lamp_id, self.fade(lamp_id, owner, level, fade_in))
+                continue
         if not self.night_period(nl, now):
             return
-        nid = nl["id"]
         for lamp_id in nl.get("lamps", []):
             li = self.light(lamp_id)
             if not li:
                 continue
             o = self.owned.get(lamp_id)
-            if o and o.owner == f"night:{nid}":
-                continue
             if o or self.is_on(lamp_id, li):
-                continue     # already lit, by someone or by the alarm: leave it
-            o = self.take(lamp_id, f"night:{nid}")
+                continue     # already lit, by someone, the alarm or this light: leave it
+            o = self.take(lamp_id, owner)
             k = nl.get("colour_k")
             info = self.svc.lamp_info(lamp_id)
             if info:
                 sent = await self.set_colour(lamp_id, float(k) if k else info["hw_min"])
                 o.k = round(sent) if sent else None
-            o.level = float(nl.get("level") or 10)
-            await self.set_level(lamp_id, li, o.level)
-            o.sent_at = time.monotonic()
             rt["lamps"].add(lamp_id)
-            log.info("Night light %s: %s on at %d %%", nl.get("name"), self.svc.reg.title(lamp_id), o.level)
+            if self.is_dali(lamp_id):
+                # one command: the lamp itself fades up with its stored fade time, the bus stays quiet
+                o.level = level
+                await self.set_level(lamp_id, li, level)
+                o.sent_at = time.monotonic()
+            elif fade_in > 0:
+                o.level = 1.0
+                await self.set_level(lamp_id, li, 1)       # on at the lowest level, then up
+                o.sent_at = time.monotonic()
+                self.start_fade(lamp_id, self.fade(lamp_id, owner, level, fade_in))
+            else:
+                o.level = level
+                await self.set_level(lamp_id, li, level)
+                o.sent_at = time.monotonic()
+            how = f"DALI fade {self.dali_fade_s(lamp_id):g} s" if self.is_dali(lamp_id) else f"in {fade_in:g} s"
+            log.info("Night light %s: %s on, %d %% (%s)", nl.get("name"), self.svc.reg.title(lamp_id), level, how)
 
     def any_sensor_active(self, nl: dict) -> bool:
         return any(self.sensor_state.get(f"{nl['id']}|{s.get('control')}") for s in nl.get("sensors", []))
@@ -497,12 +595,25 @@ class Features:
         timeout = max(10.0, float(nl.get("timeout_s") or 120))
         if self.any_sensor_active(nl) or time.time() - rt["last_motion"] < timeout:
             return
+        owner = f"night:{nl['id']}"
+        fade_out = max(0.0, float(nl.get("fade_out_s") if nl.get("fade_out_s") is not None else 5))
         for lamp_id in list(rt["lamps"]):
+            o = self.owned.get(lamp_id)
             li = self.light(lamp_id)
-            if li and self.owner_of(lamp_id) == f"night:{nl['id']}":
+            if not o or o.owner != owner or not li:
+                rt["lamps"].discard(lamp_id)
+                continue
+            if getattr(o, "fading_out", False):
+                continue                       # already going out
+            if self.is_dali(lamp_id):
+                o.fading_out = True
+                self.start_fade(lamp_id, self.dali_off(lamp_id, owner))
+            elif fade_out > 0:
+                o.fading_out = True
+                self.start_fade(lamp_id, self.fade(lamp_id, owner, 1, fade_out, off_at_end=True))
+            else:
                 await self.power_off(lamp_id, li)
                 await self.release(lamp_id, "движения нет, подсветка выключена", hand_to_hcl=False)
-        rt["lamps"].clear()
 
     async def night_off(self, nid: str) -> None:
         nl = next((x for x in self.nights() if x["id"] == nid), None)
@@ -564,6 +675,7 @@ class Features:
             out.append({"id": dev_id, "title": self.svc.reg.title(dev_id),
                         "cct": self.svc.lamp_info(dev_id) is not None,
                         "on": self.is_on(dev_id, li), "level": self.level_now(dev_id, li),
+                        "dali": self.is_dali(dev_id), "fade": self.svc.dali_fade.get(dev_id),
                         "owner": self.owner_of(dev_id)})
         out.sort(key=lambda x: x["title"].lower())
         return out
@@ -639,4 +751,7 @@ class Features:
         nl["from"] = b.get("from") if parse_hhmm(b.get("from") or "") else "23:00"
         nl["to"] = b.get("to") if parse_hhmm(b.get("to") or "") else "07:00"
         nl["timeout_s"] = max(10, min(3600, int(num(b.get("timeout_s")) or 120)))
+        for key, default in (("fade_in_s", 3), ("fade_out_s", 5)):
+            v = num(b.get(key))
+            nl[key] = max(0, min(60, v if v is not None else default))
         return nl
