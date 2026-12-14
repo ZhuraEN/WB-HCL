@@ -532,29 +532,98 @@ const comma = (v, d) => v.toFixed(d).replace(".", ",").replace("-", "−");
 const textW = (() => { const c = document.createElement("canvas").getContext("2d");
   return t => { c.font = `11.5px ${getComputedStyle(document.body).fontFamily}`; return c.measureText(t).width; }; })();
 
+// Outdoor light looks jumpy as raw readings (clouds, a 0↔1 lx flicker at night): it is smoothed
+// in the log domain with a Gaussian over time, then drawn as a spline.
+const LUX_SIGMA_S = 600, LUX_GAP_S = 1500;   // wb-mqtt-db stores an unchanged value only every 20 min
+let luxCache = { key:"", pts:[] };
+function smoothLux(raw) {
+  const key = raw.length + ":" + (raw.length ? raw[0][0] + ":" + raw[raw.length - 1][0] + ":" + raw[raw.length - 1][1] : "");
+  if (luxCache.key === key) return luxCache.pts;
+  const ys = raw.map(h => Math.log10(Math.max(0, h[1]) + 1)), out = [];
+  let a = 0, b = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const t = raw[i][0];
+    while (raw[a][0] < t - 3 * LUX_SIGMA_S) a++;
+    while (b < raw.length - 1 && raw[b + 1][0] <= t + 3 * LUX_SIGMA_S) b++;
+    let sw = 0, sy = 0;
+    for (let j = a; j <= b; j++) {
+      if (Math.abs(raw[j][0] - raw[i][0]) > LUX_GAP_S && j !== i) continue;
+      const w = Math.exp(-0.5 * ((raw[j][0] - t) / LUX_SIGMA_S) ** 2);
+      sw += w; sy += w * ys[j];
+    }
+    out.push([t, 10 ** (sy / sw) - 1]);
+  }
+  luxCache = { key, pts:out };
+  return out;
+}
+// Catmull-Rom through the points as cubic Béziers, a new subpath after a gap
+function splinePath(pts, gap) {
+  let d = "", seg = [];
+  const flush = () => {
+    if (seg.length === 1) d += `M${seg[0][0].toFixed(1)},${seg[0][1].toFixed(1)}`;
+    if (seg.length < 2) { seg = []; return; }
+    d += `M${seg[0][0].toFixed(1)},${seg[0][1].toFixed(1)}`;
+    for (let i = 0; i < seg.length - 1; i++) {
+      const p0 = seg[i - 1] || seg[i], p1 = seg[i], p2 = seg[i + 1], p3 = seg[i + 2] || p2;
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += `C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    }
+    seg = [];
+  };
+  pts.forEach((p, i) => { if (i && p[2] - pts[i - 1][2] > gap) flush(); seg.push(p); });
+  flush();
+  return d;
+}
+
+// Redraws every 5 s move the time window and may change the scales: the view glides to its new
+// place instead of jumping (no animation if the system asks for reduced motion).
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let viewNow = null, viewAnim = null;
+const ease = p => 1 - (1 - p) ** 3;
+
 function drawChart() {
   const svg = $("chart"); if (!S) return;
   const W = Math.max(300, Math.round($("plot").clientWidth || 900)), H = W < 600 ? 230 : 290;
   const luxH = S.outdoor && S.outdoor.control ? (S.lux_history || []) : null;   // null: no sensor set
   $("lgLuxItem").hidden = !luxH;
-  const m = { l:0, r:0, t:14, b:24 };   // left and right follow the widest axis label
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("height", H);
   const alts = S.altitudes || [];
-  if (!alts.length) { G = null; svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" style="font-size:14px">Укажите координаты, чтобы построить график</text>`; return; }
+  if (!alts.length) { G = null; viewNow = null; svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" style="font-size:14px">Укажите координаты, чтобы построить график</text>`; return; }
   const c = formHcl();
   const t0 = alts[0][0], t1 = alts[alts.length - 1][0];
-  const hist = (S.history || []).filter(h => h[0] >= t0 && h[0] <= t1);
+  const hist = (S.history || []).filter(h => h[0] >= t0 - 3600 && h[0] <= t1);
   const lo = Math.min(c.night_k, c.max_k), hi = Math.max(c.night_k, c.max_k);
   const planK = alts.map(([t, a]) => Math.max(lo, Math.min(hi, curveK(a, c))));
-  const ks = [...planK, ...hist.map(h => h[1])];
+  const ks = [...planK, ...hist.filter(h => h[0] >= t0).map(h => h[1])];
   const kmin = Math.floor((Math.min(...ks) - 200) / 500) * 500, kmax = Math.ceil((Math.max(...ks) + 200) / 500) * 500;
+  const lux = luxH ? smoothLux(luxH.filter(h => h[0] >= t0 - 3600 && h[0] <= t1)) : [];
+  const ltop = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...lux.filter(h => h[0] >= t0).map(h => h[1] + 1)))));
   const kLabels = []; for (let k = kmin; k <= kmax; k += 500) kLabels.push(k + " K");
-  const luxAll = luxH ? luxH.filter(h => h[0] >= t0 && h[0] <= t1) : [];
-  const luxTop = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...luxAll.map(h => h[1] + 1)))));
-  const luxFmt = d => (d ? String(10 ** d) : "0") + " лк";
-  const luxLabels = luxH ? Array.from({ length: luxTop + 1 }, (_, d) => luxFmt(d)) : [];
-  m.l = Math.ceil(Math.max(...kLabels.map(textW))) + 8;
-  m.r = luxH ? Math.ceil(Math.max(...luxLabels.map(textW))) + 8 : 10;
+  const luxLabels = luxH ? Array.from({ length: ltop + 1 }, (_, d) => (d ? String(10 ** d) : "0") + " лк") : [];
+  const target = { t0, t1, kmin, kmax, ltop, W,
+    ml: Math.ceil(Math.max(...kLabels.map(textW))) + 8,
+    mr: luxH ? Math.ceil(Math.max(...luxLabels.map(textW))) + 8 : 10 };
+  const data = { W, H, alts, planK, hist, lux, luxOn: !!luxH, svg };
+  if (viewAnim) cancelAnimationFrame(viewAnim.raf);
+  const from = viewNow;
+  const same = from && Object.keys(target).every(k => Math.abs(from[k] - target[k]) < 1e-6);
+  if (!from || from.W !== W || same || reduceMotion.matches || document.hidden) { paintChart(data, target); return; }
+  const start = performance.now(), dur = 900;
+  const step = now => {
+    const p = ease(Math.min(1, (now - start) / dur)), v = {};
+    for (const k in target) v[k] = from[k] + (target[k] - from[k]) * p;
+    paintChart(data, v);
+    viewAnim = p < 1 ? { raf: requestAnimationFrame(step) } : null;
+  };
+  viewAnim = { raf: requestAnimationFrame(step) };
+}
+
+function paintChart(D, v) {
+  viewNow = v;
+  const { W, H, alts, planK, hist, lux, svg } = D;
+  const { t0, t1, kmin, kmax, ltop } = v;
+  const m = { l:v.ml, r:v.mr, t:14, b:24 };
   // the legend starts where the plot does, so nothing stands above the kelvin labels
   document.querySelector(".chart .legend").style.paddingLeft = (m.l * ($("plot").clientWidth || W) / W) + "px";
   const X = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r);
@@ -564,16 +633,21 @@ function drawChart() {
     <linearGradient id="kgrad" x1="0" y1="${Y(kmax)}" x2="0" y2="${Y(kmin)}" gradientUnits="userSpaceOnUse">${stops()}</linearGradient>
     <linearGradient id="kfill" x1="0" y1="${Y(kmax)}" x2="0" y2="${Y(kmin)}" gradientUnits="userSpaceOnUse">${stops(.3)}</linearGradient>
     <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><feGaussianBlur stdDeviation="4"/></filter>
+    <clipPath id="plotclip"><rect x="${m.l}" y="0" width="${W - m.l - m.r}" height="${H}"/></clipPath>
   </defs>`;
-  let band = null;   // sun below the horizon
+  let band = null, bands = "";   // sun below the horizon
   alts.forEach(([t, a], i) => {
     const below = a < 0;
     if (below && band === null) band = t;
-    if ((!below || i === alts.length - 1) && band !== null) { s += `<rect x="${X(band)}" y="${m.t}" width="${X(t) - X(band)}" height="${H - m.t - m.b}" style="fill:var(--track)"/>`; band = null; }
+    if ((!below || i === alts.length - 1) && band !== null) { bands += `<rect x="${X(band)}" y="${m.t}" width="${X(t) - X(band)}" height="${H - m.t - m.b}" style="fill:var(--track)"/>`; band = null; }
   });
-  for (let k = kmin; k <= kmax; k += 500) {
-    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(k)}" y2="${Y(k)}" style="stroke:var(--line)" stroke-dasharray="2 5"/>`;
-    s += `<text x="${m.l - 6}" y="${Y(k) + 4}" text-anchor="end">${k} K</text>`;
+  s += `<g clip-path="url(#plotclip)">${bands}</g>`;
+  // a tick that slides out of the scale fades instead of popping
+  const edgeOp = y => Math.max(0, Math.min(1, Math.min(y - m.t + 6, H - m.b - y + 6) / 6));
+  for (let k = Math.ceil(kmin / 500 - 1e-6) * 500; k <= kmax + 1e-6; k += 500) {
+    const y = Y(k), op = edgeOp(y).toFixed(2);
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}" style="stroke:var(--line)" stroke-dasharray="2 5" opacity="${op}"/>`;
+    s += `<text x="${m.l - 6}" y="${y + 4}" text-anchor="end" opacity="${op}">${k} K</text>`;
   }
   const off = S.utc_offset_s || 0, every = W < 600 ? 6 : 3;
   for (let t = Math.ceil((t0 + off) / 3600) * 3600 - off; t <= t1; t += 3600) {
@@ -581,27 +655,30 @@ function drawChart() {
     if (hh % every) continue;
     s += `<text x="${X(t)}" y="${H - 6}" text-anchor="${X(t) > W - 24 ? "end" : "middle"}">${String(hh).padStart(2, "0")}:00</text>`;
   }
+  let g = "";
   const plan = alts.map(([t], i) => `${X(t).toFixed(1)},${Y(planK[i]).toFixed(1)}`);
-  s += `<path d="M${plan.join("L")}" fill="none" stroke="url(#kgrad)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round"/>`;
+  g += `<path d="M${plan.join("L")}" fill="none" stroke="url(#kgrad)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round"/>`;
   if (hist.length > 1) {
     const d = "M" + hist.map(h => `${X(h[0]).toFixed(1)},${Y(h[1]).toFixed(1)}`).join("L");
-    s += `<path d="${d}L${X(hist[hist.length - 1][0]).toFixed(1)},${H - m.b}L${X(hist[0][0]).toFixed(1)},${H - m.b}Z" fill="url(#kfill)"/>`;
-    s += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="5" opacity="${css("--glowop") || .45}" filter="url(#glow)"/>`;
-    s += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    g += `<path d="${d}L${X(hist[hist.length - 1][0]).toFixed(1)},${H - m.b}L${X(hist[0][0]).toFixed(1)},${H - m.b}Z" fill="url(#kfill)"/>`;
+    g += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="5" opacity="${css("--glowop") || .45}" filter="url(#glow)"/>`;
+    g += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   }
-  // outdoor light: own log scale on the right, 1 lx … the next power of ten above the brightest reading
-  let LY = null, lux = [];
-  if (luxH) {
-    lux = luxAll;
-    const top = luxTop;
-    LY = v => m.t + (1 - Math.log10(Math.max(0, v) + 1) / top) * (H - m.t - m.b);
-    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${luxLabels[d]}</text>`;
+  // outdoor light: own log scale on the right, 0 lx … the next power of ten above the brightest reading
+  let LY = null;
+  if (D.luxOn) {
+    LY = lx => m.t + (1 - Math.log10(Math.max(0, lx) + 1) / ltop) * (H - m.t - m.b);
+    for (let d = 0; d <= Math.floor(ltop + 1e-6); d++) {
+      const y = LY(10 ** d - 1);
+      s += `<text x="${W - m.r + 6}" y="${y + 4}" style="fill:var(--s1)" opacity="${edgeOp(y).toFixed(2)}">${d ? 10 ** d : 0} лк</text>`;
+    }
     if (lux.length > 1) {
-      let d = "";
-      lux.forEach((h, i) => { d += (i && h[0] - lux[i - 1][0] <= 300 ? "L" : "M") + X(h[0]).toFixed(1) + "," + LY(h[1]).toFixed(1); });
-      s += `<path d="${d}" fill="none" style="stroke:var(--s1)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>`;
+      const d = splinePath(lux.map(h => [X(h[0]), LY(h[1]), h[0]]), LUX_GAP_S);
+      g += `<path d="${d}" fill="none" style="stroke:var(--s1)" stroke-width="4" opacity=".18" stroke-linecap="round"/>`;
+      g += `<path d="${d}" fill="none" style="stroke:var(--s1)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity=".95"/>`;
     }
   }
+  s += `<g clip-path="url(#plotclip)">${g}</g>`;
   const now = S.now, nk = S.target_k;
   s += `<line x1="${X(now)}" x2="${X(now)}" y1="${m.t}" y2="${H - m.b}" style="stroke:var(--muted)" stroke-dasharray="2 4" opacity=".7"/>`;
   s += `<text x="${X(now) + 5}" y="${m.t + 10}">сейчас</text>`;
@@ -613,7 +690,7 @@ function drawChart() {
         <circle id="hvLux" r="4" fill="#fff" stroke-width="3" style="stroke:var(--s1)" visibility="hidden"/>
         <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" style="cursor:crosshair"/>`;
   svg.innerHTML = s;
-  $("lgHist").style.borderTopColor = kLine(3500); $("lgPlan").style.borderTopColor = kLine(5000);
+  $("lgHist").style.borderTopColor = kLine(3500); $("lgPlan").style.borderTopColor = kLine(3500);   // both lines are warm-yellow on the chart
   G = { alts, planK, hist, lux, LY, X, Y, t0, t1, W, H, m };
   if (hoverT !== null) showHover(hoverT); else hideHover();
 }
@@ -629,9 +706,15 @@ function showHover(t) {
   let hk = null, best = 301;   // what HCL actually sent at that moment (past only), within 5 minutes
   for (const h of G.hist) { const d = Math.abs(h[0] - t); if (d < best) { best = d; hk = h[1]; } }
   if (best > 300) hk = null;
-  let lx = null, lbest = 301;
-  if (G.LY) for (const h of G.lux) { const d = Math.abs(h[0] - t); if (d < lbest) { lbest = d; lx = h[1]; } }
-  if (lbest > 300) lx = null;
+  let lx = null;   // on the smoothed line, between its two neighbouring points
+  if (G.LY) {
+    const L = G.lux, j = L.findIndex(h => h[0] >= t);
+    if (j > 0 && L[j][0] - L[j - 1][0] <= LUX_GAP_S) {
+      const u = (t - L[j - 1][0]) / (L[j][0] - L[j - 1][0]), y0 = Math.log10(L[j - 1][1] + 1), y1 = Math.log10(L[j][1] + 1);
+      lx = 10 ** (y0 + (y1 - y0) * u) - 1;
+    } else if (j === 0 && L[0][0] - t < 300) lx = L[0][1];
+    else if (j < 0 && L.length && t - L[L.length - 1][0] < 300) lx = L[L.length - 1][1];
+  }
   const set = (id, a) => { const el = $(id); for (const key in a) el.setAttribute(key, a[key]); return el; };
   const cx = G.X(t);
   set("hvLine", { x1: cx, x2: cx, visibility: "visible" });
@@ -644,7 +727,7 @@ function showHover(t) {
     (hk ? row(kLine(hk), "Выдано HCL", hk + " K") : "") +
     row(kLine(k), "Расчёт", Math.round(k / 10) * 10 + " K") +
     row(css("--muted"), "Солнце", comma(alt, 1) + "°") +
-    (lx !== null ? row(css("--s1"), "На улице", (lx >= 100 ? Math.round(lx) : comma(lx, 1)) + " лк") : "");
+    (lx !== null ? row(css("--s1"), "На улице", (lx >= 10 ? Math.round(lx) : comma(lx, 1)) + " лк") : "");
   tip.style.display = "block";
   const box = $("chart").getBoundingClientRect(), sc = box.width / G.W, w = tip.offsetWidth;
   let left = cx * sc + 12; if (left + w > box.width) left = Math.max(0, cx * sc - w - 12);
@@ -667,13 +750,31 @@ let rsz = null;
 window.addEventListener("resize", () => { clearTimeout(rsz); rsz = setTimeout(drawChart, 120); });
 
 /* ---------- page sections ---------- */
+// A tile number counts to its new value instead of jumping (reduced motion: at once)
+const tweens = {};
+function tweenNum(el, to, fmt, dur = 900) {
+  const tw = tweens[el.id] || (tweens[el.id] = { v:null, raf:0 });
+  cancelAnimationFrame(tw.raf);
+  if (to === null || tw.v === null || reduceMotion.matches || document.hidden || tw.v === to) {
+    tw.v = to; el.innerHTML = to === null ? "–" : fmt(to); return;
+  }
+  const from = tw.v, start = performance.now();
+  const step = now => {
+    const p = ease(Math.min(1, (now - start) / dur));
+    tw.v = from + (to - from) * p;
+    el.innerHTML = fmt(tw.v);
+    if (p < 1) tw.raf = requestAnimationFrame(step); else tw.v = to;
+  };
+  tw.raf = requestAnimationFrame(step);
+}
+
 function renderTiles() {
   const k = S.target_k, sun = S.sun || {};
-  $("bigk").innerHTML = k ? `${k}<small> K</small>` : "–";
+  tweenNum($("bigk"), k ? +k : null, v => `${Math.round(v)}<small> K</small>`);
   $("ksw").style.setProperty("--k", k ? rgb(k) : "transparent"); $("ksw").style.setProperty("--kg", k ? rgb(k, .55) : "transparent");
   $("klabel").textContent = S.hcl.enabled ? "Цветовая температура" : "Цветовая температура (HCL выключен)";
   $("period").textContent = cap(sun.dayPeriod) || "–";
-  $("alt").innerHTML = sun.sunAltitude !== undefined ? `${comma(+sun.sunAltitude, 1)}<small>°</small>` : "–";
+  tweenNum($("alt"), sun.sunAltitude !== undefined ? +sun.sunAltitude : null, v => `${comma(v, 1)}<small>°</small>`);
   $("rise").textContent = sun.sunrise ? `${sun.sunrise} / ${sun.sunset || "–"}` : "–";
   const lamps = S.lamps.filter(l => l.selected), man = lamps.filter(l => l.manual).length;
   $("nlamps").textContent = lamps.length ? lamps.length + (man ? ` · вручную ${man}` : "") : "нет";
