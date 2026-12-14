@@ -551,7 +551,7 @@ function drawChart() {
   const kLabels = []; for (let k = kmin; k <= kmax; k += 500) kLabels.push(k + " K");
   const luxAll = luxH ? luxH.filter(h => h[0] >= t0 && h[0] <= t1) : [];
   const luxTop = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...luxAll.map(h => h[1] + 1)))));
-  const luxFmt = d => (d ? String(10 ** d).replace(/\B(?=(\d{3})+$)/g, "\u2009") : "0") + " лк";   // 10 000 лк: thin space between thousands
+  const luxFmt = d => (d ? String(10 ** d) : "0") + " лк";
   const luxLabels = luxH ? Array.from({ length: luxTop + 1 }, (_, d) => luxFmt(d)) : [];
   m.l = Math.ceil(Math.max(...kLabels.map(textW))) + 8;
   m.r = luxH ? Math.ceil(Math.max(...luxLabels.map(textW))) + 8 : 10;
