@@ -30,8 +30,14 @@ else DIR="/opt/${NAME}"; fi
 
 # ---- sources: this checkout, or a fresh download from GitHub -------------------
 SRC=""
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/app/hcl_bridge.py" ]; then
+# Only a script run from a file has a checkout next to it. Piped into bash (curl | bash) there is
+# no such file and dirname would give the current directory — the installed copy itself, if the
+# command is run from inside it.
+SELF_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+fi
+if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/app/hcl_bridge.py" ] && [ "$SELF_DIR" != "$DIR" ]; then
     SRC="$SELF_DIR"
 else
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
