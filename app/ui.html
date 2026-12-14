@@ -344,6 +344,13 @@ async function api(path, body) {
   return j;
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// Physical range from wb-mqtt-dali: shown when the lamp's configured range is narrower.
+const physNote = l => {
+  if (!l.phys) return "";
+  const [lo, hi] = l.phys;
+  if (lo === l.hw_min && hi === l.hw_max) return "";
+  return ` <span class="muted" title="Что лампа умеет физически. Диапазон лампы задаётся в настройках DALI в Wiren Board">(физически ${lo}–${hi} K)</span>`;
+};
 const cap = v => v ? String(v).charAt(0).toUpperCase() + String(v).slice(1) : v;   // «ночь» → «Ночь» (display only, MQTT keeps lowercase)
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
@@ -602,7 +609,7 @@ function renderLamps() {
     return `<div class="lamp" data-id="${id}">
       <div>
         <div class="name"><span>${esc(l.title)}</span>${grp}${state}${mode}</div>
-        <div class="meta"><code>${id}</code>${l.present ? ` · <code>${esc(l.set_control)}</code> · диапазон ${l.hw_min}–${l.hw_max} K` : ""}</div>
+        <div class="meta"><code>${id}</code>${l.present ? ` · <code>${esc(l.set_control)}</code> · диапазон ${l.hw_min}–${l.hw_max} K${physNote(l)}` : ""}</div>
         <div class="row">${cur}${tgt}</div>
         ${why}${learned}${power}
       </div>

@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - Python < 3.9
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import suncalc  # noqa: E402
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = pathlib.Path(os.environ.get("WB_HCL_DATA", APP_DIR.parent))
@@ -55,6 +55,15 @@ HISTORY_PATH = pathlib.Path(os.environ.get("WB_HCL_RUNTIME", "/run/wb-hcl")) / "
 
 MQTT_HOST = os.environ.get("WB_HCL_MQTT_HOST", "localhost")
 MQTT_PORT = int(os.environ.get("WB_HCL_MQTT_PORT", "1883"))
+# Wiren Board services talk to the broker over this unix socket. TCP 1883 is the external
+# listener: its ACL denies /rpc/#, so MQTT-RPC to wb-mqtt-dali only works over the socket.
+MQTT_SOCKET = os.environ.get("WB_HCL_MQTT_SOCKET", "/var/run/mosquitto/mosquitto.sock")
+
+
+def mqtt_args() -> dict:
+    if MQTT_SOCKET and "WB_HCL_MQTT_HOST" not in os.environ and os.path.exists(MQTT_SOCKET):
+        return {"hostname": MQTT_SOCKET, "transport": "unix"}
+    return {"hostname": MQTT_HOST, "port": MQTT_PORT}
 WEB_HOST = os.environ.get("WB_HCL_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("WB_HCL_PORT", "7099"))
 
@@ -69,6 +78,10 @@ STARTUP_SETTLE_S = 3       # wait for retained topics before the first send
 ECHO_TTL_S = 5             # our own /on commands come back to us; ignore them for this long
 TOL_MIRED = 4              # readback tolerance (DALI stores mirek as an integer)
 TOL_K = 20
+DALI_RPC = "/rpc/v1/wb-mqtt-dali/Editor"
+RPC_TIMEOUT_S = 20
+DALI_REFRESH_DELAY_S = 10  # batch the meta updates of a bus rescan into one RPC pass
+MASK_2BYTES = 0xFFFF       # DALI "value not set"
 # DALI DT8: the driver follows a colour write with ACTIVATE, which stops a running
 # brightness fade. So no colour command goes out while the lamp is changing brightness:
 # after a power or level change we wait until it has been quiet this long.
@@ -364,6 +377,11 @@ class Service:
         self.stop = asyncio.Event()
         self.wake = asyncio.Event()
         self.wake_soon = asyncio.Event()   # a lamp's hold started: recompute the timer
+        self.rpc_id = f"wb-hcl-{os.getpid()}"
+        self.rpc_seq = 0
+        self.rpc_wait: dict[int, asyncio.Future] = {}
+        self.phys: dict[str, tuple[int, int]] = {}   # DALI lamp/group id -> physical K range
+        self.dali_task: asyncio.Task | None = None
         self.ready = False            # retained state has arrived after connecting
         self.echo: dict[str, list] = {}
         self.smooth_k: float | None = None
@@ -545,6 +563,7 @@ class Service:
                               "title": ru("Высота солнца")}),
         ]
         await self.publish_device(HCL_DEV, {"en": "HCL controller", "ru": "Контроллер HCL"}, controls)
+        await self.pub(f"/devices/{HCL_DEV}/meta/error", "")  # we are back: clear the Last Will mark
         await self.pub(f"/devices/{HCL_DEV}/controls/enabled", "1" if self.hcl["enabled"] else "0")
         await self.sync_auto_controls(force=True)
 
@@ -771,6 +790,9 @@ class Service:
         return False
 
     async def on_message(self, topic: str, payload: str) -> None:
+        if topic.startswith("/rpc/"):
+            self.on_rpc_reply(payload)
+            return
         parts = topic.split("/")
         if len(parts) < 3 or parts[1] != "devices":
             return
@@ -786,6 +808,8 @@ class Service:
         ctl = parts[4]
         if len(parts) == 6 and parts[5] == "meta":
             self.reg.set_control_meta(dev_id, ctl, payload)
+            if self.ready and "colour_temperature" in ctl and dev_id.startswith("wb-dali"):
+                self.schedule_dali_refresh()
             return
         if len(parts) == 7 and parts[5] == "meta":
             self.reg.set_control_meta_field(dev_id, ctl, parts[6], payload)
@@ -883,6 +907,84 @@ class Service:
             return
         await self.set_manual(lamp_id, f"изменено на устройстве: {round(k)} K вместо {round(expected)} K")
 
+    # -- MQTT-RPC to wb-mqtt-dali: physical colour limits of the lamps --
+    def on_rpc_reply(self, payload: str) -> None:
+        try:
+            msg = json.loads(payload)
+        except ValueError:
+            return
+        fut = self.rpc_wait.pop(msg.get("id"), None) if isinstance(msg, dict) else None
+        if fut and not fut.done():
+            if msg.get("error"):
+                fut.set_exception(RuntimeError(str(msg["error"])))
+            else:
+                fut.set_result(msg.get("result"))
+
+    async def dali_rpc(self, method: str, params: dict):
+        client = self.mqtt
+        if client is None:
+            raise RuntimeError("no MQTT connection")
+        self.rpc_seq += 1
+        rid = self.rpc_seq
+        fut = asyncio.get_running_loop().create_future()
+        self.rpc_wait[rid] = fut
+        try:
+            await client.publish(f"{DALI_RPC}/{method}/{self.rpc_id}",
+                                 json.dumps({"id": rid, "params": params}))
+            return await asyncio.wait_for(fut, RPC_TIMEOUT_S)
+        finally:
+            self.rpc_wait.pop(rid, None)
+
+    def schedule_dali_refresh(self) -> None:
+        if self.dali_task and not self.dali_task.done():
+            self.dali_task.cancel()
+        self.dali_task = asyncio.create_task(self.dali_refresh(DALI_REFRESH_DELAY_S))
+
+    async def dali_refresh(self, delay: float = 0) -> None:
+        """Read the physical colour range of DALI lamps from wb-mqtt-dali (read-only).
+
+        The range the lamp publishes is the configured one; the physical one says what the
+        lamp can do at all. Groups get the range every member can do.
+        """
+        await asyncio.sleep(delay)
+        try:
+            gateways = await self.dali_rpc("GetList", {})
+        except Exception as e:  # driver absent, old or busy: the UI just shows no physical range
+            log.debug("wb-mqtt-dali RPC unavailable: %s", e)
+            return
+        phys: dict[str, tuple[int, int]] = {}
+        for gw in gateways or []:
+            for bus in gw.get("buses", []):
+                members: dict[int, list] = {}
+                every = []
+                for d in bus.get("devices", []):
+                    try:
+                        res = await self.dali_rpc("GetDevice", {"deviceId": d["id"]})
+                    except Exception as e:
+                        log.debug("GetDevice %s: %s", d.get("name"), e)
+                        continue
+                    cfg = (res or {}).get("config", {})
+                    tc = cfg.get("tc_limits") or {}
+                    cool, warm = tc.get("tc_physical_coolest"), tc.get("tc_physical_warmest")
+                    if not cfg.get("mqtt_id") or not cool or not warm or MASK_2BYTES in (cool, warm) or cool >= warm:
+                        continue
+                    rng = (round_kelvin(1e6 / warm), round_kelvin(1e6 / cool))
+                    phys[cfg["mqtt_id"]] = rng
+                    every.append(rng)
+                    for g in d.get("groups", []):
+                        members.setdefault(g, []).append(rng)
+                def common(rs):
+                    lo, hi = max(r[0] for r in rs), min(r[1] for r in rs)
+                    return (lo, hi) if lo < hi else None
+                for g, rs in members.items():
+                    c = common(rs)
+                    if c:
+                        phys[f"{bus['id']}_group_{int(g):02d}"] = c
+                if every and common(every):
+                    phys[f"{bus['id']}_broadcast"] = common(every)
+        self.phys = phys
+        log.debug("DALI physical ranges: %s", phys)
+
     # -- loops --
     async def message_loop(self, client: aiomqtt.Client) -> None:
         async for message in client.messages:
@@ -925,6 +1027,7 @@ class Service:
             ("/devices/+/meta", 0), ("/devices/+/meta/name", 0),
             ("/devices/+/controls/+/meta", 0), ("/devices/+/controls/+/meta/+", 0),
             ("/devices/+/controls/+", 0), ("/devices/+/controls/+/on", 0),
+            (f"{DALI_RPC}/+/{self.rpc_id}/reply", 0),
         ])
         msg_task = asyncio.create_task(self.message_loop(client))
         await asyncio.sleep(STARTUP_SETTLE_S)
@@ -940,6 +1043,7 @@ class Service:
             await self.unpublish_sun_device()  # switched off while we were not running
         await self.publish_hcl_device()
         self.ready = True
+        self.schedule_dali_refresh()
         for rt in self.rt.values():
             rt.last_sent_k = None  # resend everything after a (re)connect
         self.wake.set()
@@ -960,7 +1064,10 @@ class Service:
     async def mqtt_supervisor(self) -> None:
         while not self.stop.is_set():
             try:
-                async with aiomqtt.Client(hostname=MQTT_HOST, port=MQTT_PORT,
+                # Last Will: if the service dies without a clean disconnect, the broker marks
+                # «Контроллер HCL» with an error and the WB web UI shows its card in red.
+                will = aiomqtt.Will(f"/devices/{HCL_DEV}/meta/error", "r", qos=1, retain=True)
+                async with aiomqtt.Client(**mqtt_args(), will=will,
                                           identifier=f"wb-hcl-{os.getpid()}") as client:
                     await self.mqtt_session(client)
             except Exception:
@@ -1013,6 +1120,7 @@ class Service:
              "selected": bool(lc.get("enabled")), "min_k": lc.get("min_k"), "max_k": lc.get("max_k"),
              "manual": rt.manual, "manual_reason": rt.manual_reason, "manual_at": rt.manual_at,
              "learned_min": rt.learned_min, "learned_max": rt.learned_max,
+             "phys": self.phys.get(dev_id),
              "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I))}
         if info:
             values = self.reg.devices[dev_id]["values"]
@@ -1209,7 +1317,7 @@ def make_app(svc: Service) -> web.Application:
 async def clear_mqtt() -> None:
     """Remove every retained topic of our virtual devices (used by uninstall.sh)."""
     topics = set()
-    async with aiomqtt.Client(hostname=MQTT_HOST, port=MQTT_PORT) as client:
+    async with aiomqtt.Client(**mqtt_args()) as client:
         await client.subscribe([(f"/devices/{d}/#", 0) for d in OWN_DEVICES])
 
         async def collect():
