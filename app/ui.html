@@ -104,8 +104,9 @@
   .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
   /* Tile content centred on both axes; every value row is the same height, so words and numbers line up across tiles. */
   .tile { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; text-align:center; }
-  .tile { padding-left:10px; padding-right:10px; min-width:0; }
-  .tile .label { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+  /* label at the top, value at the bottom: a label that wraps does not move the others or the value */
+  .tile { padding-left:10px; padding-right:10px; min-width:0; justify-content:space-between; }
+  .tile .label { color:var(--muted); font-size:13px; max-width:100%; line-height:1.35; }
   .tile .value { font-size:34px; font-weight:500; line-height:1.2; height:41px; font-variant-numeric:tabular-nums; display:flex; align-items:center; justify-content:center; gap:12px; white-space:nowrap; }
   .tile .value small { font-size:18px; font-weight:400; color:var(--muted); }
   /* sun altitude: the number itself is centred, the sign and the degree hang outside it */
@@ -774,16 +775,30 @@ function tweenNum(el, to, fmt, dur = 900) {
   tw.raf = requestAnimationFrame(step);
 }
 
+// A label that does not fit in one line gets a smaller font (down to 11px) before it wraps
+function fitTileLabels() {
+  document.querySelectorAll(".tile .label").forEach(el => {
+    el.style.fontSize = ""; el.style.whiteSpace = "nowrap";
+    const full = parseFloat(getComputedStyle(el).fontSize), need = el.scrollWidth, have = el.clientWidth;
+    if (need > have) el.style.fontSize = Math.max(11, Math.floor(full * have / need * 10) / 10) + "px";
+    if (el.scrollWidth > el.clientWidth) { el.style.fontSize = ""; el.style.whiteSpace = "normal"; }   // still too long: wrap at full size
+  });
+}
+window.addEventListener("resize", fitTileLabels);
+
 function renderTiles() {
   const k = S.target_k, sun = S.sun || {};
   tweenNum($("bigk"), k ? +k : null, v => `${Math.round(v)}<small> K</small>`);
   $("ksw").style.setProperty("--k", k ? rgb(k) : "transparent"); $("ksw").style.setProperty("--kg", k ? rgb(k, .55) : "transparent");
-  $("klabel").textContent = S.hcl.enabled ? "Цветовая температура HCL" : "Цветовая температура HCL (выключен)";
+  const kl = S.hcl.enabled ? "Цветовая температура HCL" : "Цветовая температура HCL (выключен)";
+  const luxWas = $("luxTile").hidden;
+  if ($("klabel").textContent !== kl) { $("klabel").textContent = kl; fitTileLabels(); }
   $("period").textContent = cap(sun.dayPeriod) || "–";
   tweenNum($("alt"), sun.sunAltitude !== undefined ? +sun.sunAltitude : null,
     v => `<span class="num">${v < -0.05 ? `<span class="sgn">−</span>` : ""}${comma(Math.abs(v), 1)}<small>°</small></span>`);
   const o = S.outdoor || {};
   $("luxTile").hidden = !o.control;
+  if (luxWas !== $("luxTile").hidden || !fitTileLabels.done) { fitTileLabels.done = true; fitTileLabels(); }
   if (o.control) tweenNum($("luxv"), o.lux ?? null, v => `${v >= 10 ? Math.round(v) : comma(v, 1)}<small> лк</small>`);
   $("rise").textContent = sun.sunrise ? `${sun.sunrise} / ${sun.sunset || "–"}` : "–";
   const lamps = S.lamps.filter(l => l.selected), man = lamps.filter(l => l.manual).length;
