@@ -832,13 +832,23 @@ function renderLamps() {
     const tgt = l.selected && l.target_k ? `<span class="muted small">цель HCL: ${Math.round(l.target_k)} K</span>` : "";
     const learned = (l.learned_min || l.learned_max) ? `<div class="note">Лампа сама ограничивает оттенок${l.learned_min ? " снизу до " + l.learned_min + " K" : ""}${l.learned_max ? " сверху до " + l.learned_max + " K" : ""}. Это учтено; можно задать пределы вручную.</div>` : "";
     const why = l.manual && l.manual_reason ? `<div class="note">Ручной режим: ${esc(l.manual_reason)}${l.manual_at ? ", " + new Date(l.manual_at * 1000).toLocaleString("ru-RU") : ""}. Вернётся в авто после выключения лампы.</div>` : "";
+    // the alarm or the night light drives this lamp, or a lamp this group command would also reach
+    const own = (S.owners || {})[l.id], drv = own || l.paused_by;
+    let busy = "";
+    if (drv) {
+      const [kind, id] = drv.split(":");
+      const it = (kind === "alarm" ? S.alarms : S.nights).find(x => x.id === id) || {};
+      const what = (kind === "alarm" ? "Работает будильник" : "Работает вежливая подсветка") + (it.name ? ` «${esc(it.name)}»` : "");
+      const until = kind === "alarm" && it.next_wake && it.running ? `: рассвет до ${hm(it.next_wake)}` : "";
+      busy = `<div class="note">${what}${own ? until + "." : " на лампах этой группы" + until + "."}${l.selected ? " HCL вернёт оттенок, когда он закончит." : ""}</div>`;
+    }
     const power = l.present && !l.power_control ? `<div class="note">Не найден признак включения: ручной режим сбрасывается только кнопкой.</div>` : "";
     return `<div class="lamp" data-id="${id}">
       <div>
         <div class="name"><span>${esc(l.title)}</span>${grp}${state}${mode}</div>
         <div class="meta"><code>${id}</code>${l.present ? ` · <code>${esc(l.set_control)}</code> · диапазон ${l.hw_min}–${l.hw_max} K${physNote(l)}` : ""}</div>
         <div class="row">${cur}${tgt}</div>
-        ${why}${learned}${power}
+        ${busy}${why}${learned}${power}
       </div>
       <div class="ctl">
         <label class="check" style="margin:0"><input type="checkbox" data-act="sel" ${l.selected ? "checked" : ""} ${l.present ? "" : "disabled"}> Управлять оттенком</label>
