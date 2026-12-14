@@ -104,9 +104,14 @@
   .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
   /* Tile content centred on both axes; every value row is the same height, so words and numbers line up across tiles. */
   .tile { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; text-align:center; }
-  .tile .label { color:var(--muted); font-size:13px; }
+  .tile { padding-left:10px; padding-right:10px; min-width:0; }
+  .tile .label { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
   .tile .value { font-size:34px; font-weight:500; line-height:1.2; height:41px; font-variant-numeric:tabular-nums; display:flex; align-items:center; justify-content:center; gap:12px; white-space:nowrap; }
   .tile .value small { font-size:18px; font-weight:400; color:var(--muted); }
+  /* sun altitude: the number itself is centred, the sign and the degree hang outside it */
+  .tile .num { position:relative; }
+  .tile .num .sgn { position:absolute; right:100%; margin-right:2px; display:inline-block; transform:scaleX(.6); transform-origin:right center; }
+  .tile .num small { position:absolute; left:100%; }
   .tile .value.word { font-size:min(24px,4.9vw); line-height:41px; }
   .ksw { width:22px; height:22px; border-radius:50%; flex:none; background:var(--k,#888); box-shadow:0 0 14px 3px var(--kg,transparent); border:1px solid var(--line); }
 
@@ -245,11 +250,12 @@
   <div class="alert" id="nocoords" hidden>Сначала укажите координаты: без них нельзя рассчитать положение солнца. <span class="spacer"></span><button type="button" class="primary" id="openSettings2">Настройки</button></div>
 
   <div class="tiles">
-    <div class="card tile"><div class="label" id="klabel">Цветовая температура</div><div class="value"><span class="ksw" id="ksw"></span><span id="bigk">–</span></div></div>
+    <div class="card tile"><div class="label" id="klabel">Цветовая температура HCL</div><div class="value"><span class="ksw" id="ksw"></span><span id="bigk">–</span></div></div>
     <div class="card tile"><div class="label">Время суток</div><div class="value word" id="period">–</div></div>
     <div class="card tile"><div class="label">Высота солнца</div><div class="value"><span id="alt">–</span></div></div>
     <div class="card tile"><div class="label">Восход / закат</div><div class="value word" id="rise">–</div></div>
     <div class="card tile"><div class="label">Ламп под управлением</div><div class="value word" id="nlamps">–</div></div>
+    <div class="card tile" id="luxTile" hidden><div class="label">Освещённость на улице</div><div class="value"><span id="luxv">–</span></div></div>
   </div>
 
   <div class="sec"><h2>Цветовая температура за сутки</h2></div>
@@ -772,9 +778,13 @@ function renderTiles() {
   const k = S.target_k, sun = S.sun || {};
   tweenNum($("bigk"), k ? +k : null, v => `${Math.round(v)}<small> K</small>`);
   $("ksw").style.setProperty("--k", k ? rgb(k) : "transparent"); $("ksw").style.setProperty("--kg", k ? rgb(k, .55) : "transparent");
-  $("klabel").textContent = S.hcl.enabled ? "Цветовая температура" : "Цветовая температура (HCL выключен)";
+  $("klabel").textContent = S.hcl.enabled ? "Цветовая температура HCL" : "Цветовая температура HCL (выключен)";
   $("period").textContent = cap(sun.dayPeriod) || "–";
-  tweenNum($("alt"), sun.sunAltitude !== undefined ? +sun.sunAltitude : null, v => `${comma(v, 1)}<small>°</small>`);
+  tweenNum($("alt"), sun.sunAltitude !== undefined ? +sun.sunAltitude : null,
+    v => `<span class="num">${v < -0.05 ? `<span class="sgn">−</span>` : ""}${comma(Math.abs(v), 1)}<small>°</small></span>`);
+  const o = S.outdoor || {};
+  $("luxTile").hidden = !o.control;
+  if (o.control) tweenNum($("luxv"), o.lux ?? null, v => `${v >= 10 ? Math.round(v) : comma(v, 1)}<small> лк</small>`);
   $("rise").textContent = sun.sunrise ? `${sun.sunrise} / ${sun.sunset || "–"}` : "–";
   const lamps = S.lamps.filter(l => l.selected), man = lamps.filter(l => l.manual).length;
   $("nlamps").textContent = lamps.length ? lamps.length + (man ? ` · вручную ${man}` : "") : "нет";
