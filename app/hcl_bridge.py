@@ -1333,6 +1333,8 @@ class Service:
              "conflicts": self.selection_conflicts(dev_id),
              "members": [self.reg.title(m) for m in sorted(self.dali_members.get(dev_id, ()))]
                         if re.search(r"(group|broadcast)", dev_id, re.I) else [],
+             "member_ids": sorted(self.dali_members.get(dev_id, ()))
+                           if re.search(r"(group|broadcast)", dev_id, re.I) else [],
              "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I)),
              **self.device_kind(dev_id)}
         if info:

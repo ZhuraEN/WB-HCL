@@ -170,6 +170,24 @@
   .lgrp:first-child { margin-top:0; }
   .lgrp + .lamp { border-top:0; }
   .lempty { color:var(--muted); padding:12px 0; }
+  /* «Лампы» folded: what HCL drives and how it is now, no settings */
+  #lampsToggle { display:inline-flex; align-items:center; gap:8px; }
+  #lampsToggle svg { width:16px; height:16px; transition:transform .25s; }
+  #lampsToggle[aria-expanded="true"] svg { transform:rotate(180deg); }
+  .lamps-card:not(.open) #lampsFull, .lamps-card.open .lsum { display:none; }
+  .lamps-card.open #lampsFull { animation:ovBody .3s cubic-bezier(.22,.8,.24,1) backwards; }
+  .lsum-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 18px; color:var(--muted); font-size:14px; margin-bottom:12px; }
+  .lsum-head b { color:var(--text); font-weight:600; }
+  .lsum-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:10px; }
+  .lsum-it { border:1px solid var(--line); border-radius:8px; padding:10px 14px; display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .lsum-it .n { display:flex; align-items:center; gap:8px; font-weight:600; font-size:15px; min-width:0; }
+  .lsum-it .n span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lsum-it .n .tag { margin:0 0 0 auto; flex:none; }
+  .lsum-it .s { display:flex; align-items:center; gap:10px; font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .lsum-it .s .k { color:var(--text); display:inline-flex; align-items:center; }
+  .lsum-it .m { font-size:12.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lsum-it.dim { opacity:.65; }
+  .lsum-empty { color:var(--muted); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
   /* alarms on the main page: one compact card each, under the chart */
   .fxw { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin-top:14px; }
   .fxw[hidden] { display:none; }
@@ -322,8 +340,10 @@
   </div>
   <div class="fxw" id="fxw" hidden></div>
 
-  <div class="sec"><h2>Лампы</h2></div>
-  <div class="card">
+  <div class="sec"><h2>Лампы</h2><button type="button" id="lampsToggle" aria-expanded="false" aria-controls="lampsCard"></button></div>
+  <div class="card lamps-card" id="lampsCard">
+    <div id="lampsum" class="lsum"></div>
+    <div id="lampsFull">
     <p class="hint">Показаны все устройства, у которых можно задать цветовую температуру. Если вы сами меняете оттенок лампы,
       она переходит в ручной режим и HCL её не трогает до следующего выключения.
       Управлять можно либо группой DALI, либо лампами из неё по отдельности: когда выбрано одно, другое недоступно.</p>
@@ -340,6 +360,7 @@
       </select></label>
     </div>
     <div id="lamps"></div>
+    </div>
   </div>
 
   <div class="sec"><h2>Небесный календарь</h2></div>
@@ -969,12 +990,56 @@ $("lq").addEventListener("input", e => { LV.q = e.target.value; saveLV(); render
 $("lgroup").addEventListener("change", e => { LV.group = e.target.value; saveLV(); renderLamps(); });
 $("lsort").addEventListener("change", e => { LV.sort = e.target.value; saveLV(); renderLamps(); });
 
+// folded by default; the choice is kept in this browser with the list's other view settings
+const CHEV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>';
+function setLampsOpen(open) {
+  LV.open = !!open; saveLV();
+  $("lampsCard").classList.toggle("open", LV.open);
+  const t = $("lampsToggle"); t.setAttribute("aria-expanded", String(LV.open));
+  t.innerHTML = (LV.open ? "Свернуть" : "Настроить") + CHEV;
+}
+$("lampsToggle").onclick = () => setLampsOpen(!LV.open);
+setLampsOpen(LV.open);
+
+function renderLampSummary() {
+  const sel = S.lamps.filter(l => l.selected);
+  const lit = S.lamps.filter(l => l.on === true && l.kind === "lamp").length;
+  const short = t => String(t || "").split(" | ").pop();
+  const head = `<div class="lsum-head"><span>HCL ведёт <b>${sel.length}</b> из ${S.lamps.length}</span>`
+    + `<span>горят <b>${lit}</b> ${lit === 1 ? "лампа" : lit >= 2 && lit <= 4 ? "лампы" : "ламп"}</span>`
+    + (S.target_k ? `<span>оттенок HCL <b>${Math.round(S.target_k)} K</b></span>` : "") + `</div>`;
+  if (!sel.length) {
+    setHTML($("lampsum"), head + `<div class="lsum-empty">HCL пока не управляет ни одной лампой.<button type="button" class="primary" data-act="lopen">Выбрать лампы</button></div>`);
+    return;
+  }
+  const items = sel.map(l => {
+    const drv = (S.owners || {})[l.id] || l.paused_by;
+    const tag = l.manual ? `<span class="tag manual" title="${esc(l.manual_reason || "")}">вручную</span>`
+      : drv ? `<span class="tag run">${drv.startsWith("alarm:") ? "будильник" : "подсветка"}</span>`
+      : !l.present ? `<span class="tag">нет связи</span>` : `<span class="tag auto">авто</span>`;
+    // a DALI group's own on/off says nothing about its lamps: count the member lamps that are lit
+    const mem = (l.member_ids || []).map(i => S.lamps.find(x => x.id === i)).filter(x => x && x.on != null);
+    const litN = mem.filter(x => x.on).length;
+    const on = mem.length ? litN > 0 : l.on;
+    const st = mem.length ? (litN === 0 ? "все выключены" : litN === mem.length ? (mem.length === 1 ? "горит" : "горят все") : `горят ${litN} из ${mem.length}`)
+      : l.on === true ? "горит" : l.on === false ? "выключена" : "";
+    const k = l.current_k ? `<span class="k"><span class="swatch" style="background:${rgb(l.current_k)}"></span>${l.current_k} K</span>` : "";
+    const members = l.kind !== "lamp" && (l.members || []).length
+      ? `<div class="m" title="${esc(l.members.join(", "))}">${l.members.length} ${l.members.length === 1 ? "лампа" : l.members.length <= 4 ? "лампы" : "ламп"}: ${esc(l.members.map(short).join(", "))}</div>` : "";
+    return `<div class="lsum-it${on === false ? " dim" : ""}"><div class="n"><span title="${esc(l.title)}">${esc(l.title)}</span>${tag}</div>
+      <div class="s">${k}${st ? `<span>${st}</span>` : ""}</div>${members}</div>`;
+  }).join("");
+  setHTML($("lampsum"), head + `<div class="lsum-grid">${items}</div>`);
+}
+$("lampsum").addEventListener("click", e => { if (e.target.closest("[data-act=lopen]")) setLampsOpen(true); });
+
 function renderLamps() {
   const box = $("lamps");
   if (box.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") return;
   $("ltools").hidden = !S.lamps.length;
-  if (!S.lamps.length) { setHTML(box, `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`); return; }
+  if (!S.lamps.length) { setHTML(box, `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`); setHTML($("lampsum"), `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`); return; }
   renderLampTools();
+  renderLampSummary();
   const lampHTML = l => {
     const id = esc(l.id);
     let state = "";
