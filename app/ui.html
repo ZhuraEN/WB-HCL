@@ -948,8 +948,10 @@ let CTLS = [], ctlsAt = 0;
 async function loadControls() {
   if (Date.now() - ctlsAt < 60000 && CTLS.length) return;
   try { CTLS = await api("/api/controls"); ctlsAt = Date.now(); } catch (e) { return; }
-  const opts = kind => CTLS.filter(c => c.kind === kind).map(c => `<option value="${esc(c.id)}">${esc(c.title)}${c.units ? " (" + esc(c.units) + ")" : ""}</option>`).join("");
-  $("motionList").innerHTML = opts("motion"); $("luxList").innerHTML = opts("lux");
+  const opt = c => `<option value="${esc(c.id)}">${esc(c.title)}${c.units ? " (" + esc(c.units) + ")" : ""}</option>`;
+  // nothing recognised as a sensor of that kind: offer every channel rather than an empty list
+  const pick = kind => { const l = CTLS.filter(c => c.kind === kind); return (l.length ? l : CTLS).map(opt).join(""); };
+  $("motionList").innerHTML = pick("motion"); $("luxList").innerHTML = pick("lux");
 }
 const lightTitle = id => (S.lights.find(l => l.id === id) || S.lamps.find(l => l.id === id) || {}).title || id;
 const ctlTitle = id => (CTLS.find(c => c.id === id) || {}).title || id;
@@ -1115,7 +1117,7 @@ function editNight(n) {
       <p class="hint">В списке — каналы движения и присутствия. Если вашего датчика там нет, введите <code>устройство/канал</code> вручную.
         Порог нужен для датчиков, которые дают уровень движения числом (например, у WB-MSW движение — больше 50).
         Пусто — движение, когда значение больше 0 или переключатель включён.</p>
-      ${CTLS.some(c => c.kind === "motion") ? "" : `<div class="note">Датчиков движения среди устройств не найдено — укажите канал вручную.</div>`}
+      ${CTLS.some(c => c.kind === "motion") ? "" : `<div class="note">Датчиков движения среди устройств не найдено — в списке все каналы, выберите нужный.</div>`}
       <div id="fxSensors">${n.sensors.map(sensorRow).join("")}</div>
       <button type="button" data-act="addSensor">Добавить датчик</button>
     </section>
