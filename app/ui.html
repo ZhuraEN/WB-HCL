@@ -555,6 +555,8 @@ function drawChart() {
   const luxLabels = luxH ? Array.from({ length: luxTop + 1 }, (_, d) => luxFmt(d)) : [];
   m.l = Math.ceil(Math.max(...kLabels.map(textW))) + 8;
   m.r = luxH ? Math.ceil(Math.max(...luxLabels.map(textW))) + 8 : 10;
+  // the legend starts where the plot does, so nothing stands above the kelvin labels
+  document.querySelector(".chart .legend").style.paddingLeft = (m.l * ($("plot").clientWidth || W) / W) + "px";
   const X = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r);
   const Y = k => m.t + (kmax - k) / (kmax - kmin) * (H - m.t - m.b);
   const stops = (a) => [0, .25, .5, .75, 1].map(p => `<stop offset="${p}" stop-color="${kLine(kmax - p * (kmax - kmin))}" stop-opacity="${a === undefined ? 1 : a * (1 - p * .9)}"/>`).join("");
