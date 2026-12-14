@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - Python < 3.9
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import suncalc  # noqa: E402
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = pathlib.Path(os.environ.get("WB_HCL_DATA", APP_DIR.parent))
@@ -535,6 +535,11 @@ class Service:
         ("morningTime", "switch", "Утро", "Morning", 20, None),
         ("dayTime", "switch", "День", "Day", 21, None),
         ("eveningTime", "switch", "Вечер", "Evening", 22, None),
+        ("goldenHourEnd", "text", "Конец утреннего золотого часа", "Golden Hour Ends", 23, None),
+        ("goldenHour", "text", "Начало вечернего золотого часа", "Golden Hour", 24, None),
+        ("moonrise", "text", "Восход луны", "Moonrise", 25, None),
+        ("moonset", "text", "Заход луны", "Moonset", 26, None),
+        ("moonWaxing", "switch", "Луна растёт", "Moon Waxing", 27, None),
     ]
 
     async def publish_sun_device(self) -> None:
@@ -604,6 +609,8 @@ class Service:
         sp = suncalc.get_position(now, lat, lon)
         mp = suncalc.get_moon_position(now, lat, lon)
         mi = suncalc.get_moon_illumination(now)
+        offset = now.astimezone(self.tz()).utcoffset()
+        mt = suncalc.get_moon_times(now, lat, lon, offset.total_seconds() / 60 if offset else 0)
 
         def between(a, b):
             return a is not None and b is not None and a <= now < b
@@ -617,7 +624,7 @@ class Service:
         phases = ["Новолуние", "Растущий серп", "Первая четверть", "Растущая луна",
                   "Полнолуние", "Убывающая луна", "Последняя четверть", "Убывающий серп"]
         r2 = lambda x: round(x * 100) / 100  # noqa: E731
-        alt = r2(sp["altitude"] * 180 / math.pi)
+        alt = r2(sp["altitude"])  # SunCalc 2: degrees, apparent (with refraction)
         return {
             "times": times,
             "values": {
@@ -627,12 +634,18 @@ class Service:
                 "dusk": self.fmt(times["dusk"]), "nauticalDawn": self.fmt(times["nauticalDawn"]),
                 "nauticalDusk": self.fmt(times["nauticalDusk"]),
                 "sunAltitude": alt,
-                "sunAzimuth": r2((sp["azimuth"] * 180 / math.pi + 180) % 360),
-                "moonPhase": phases[int(math.floor(mi["phase"] * 8)) % 8],
+                "sunAzimuth": r2(sp["azimuth"]),  # degrees from north, as before
+                # nearest named phase: new moon is 0 ± 1/16, first quarter 0.25 ± 1/16 and so on
+                "moonPhase": phases[int(math.floor(mi["phase"] * 8 + 0.5)) % 8],
                 "moonIllumination": round(mi["fraction"] * 100),
-                "moonAltitude": r2(mp["altitude"] * 180 / math.pi),
-                "moonAzimuth": r2(((mp["azimuth"] + math.pi) % (2 * math.pi)) * 180 / math.pi),
+                "moonAltitude": r2(mp["altitude"]),
+                "moonAzimuth": r2(mp["azimuth"]),
                 "moonDistance": round(mp["distance"]),
+                "goldenHourEnd": self.fmt(times.get("goldenHourEnd")),
+                "goldenHour": self.fmt(times.get("goldenHour")),
+                "moonrise": self.fmt(mt.get("rise")),
+                "moonset": self.fmt(mt.get("set")),
+                "moonWaxing": bool(mi["waxing"]),
                 "dayPeriod": period,
                 "nightTime": period == "ночь", "morningTime": period == "утро",
                 "dayTime": period == "день", "eveningTime": period == "вечер",
@@ -651,7 +664,7 @@ class Service:
         for i in range(0, 24 * 6 + 2):
             t = start + timedelta(minutes=10 * i)
             p = suncalc.get_position(t, float(loc["latitude"]), float(loc["longitude"]))
-            out.append([t.timestamp(), round(p["altitude"] * 180 / math.pi, 2)])
+            out.append([t.timestamp(), round(p["altitude"], 2)])
         return out
 
     async def sun_tick(self) -> None:

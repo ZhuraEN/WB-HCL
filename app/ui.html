@@ -632,8 +632,10 @@ function renderLamps() {
 function renderAstro() {
   const s = S.sun || {};
   const rows = [["Навигационный рассвет","nauticalDawn"],["Рассвет","dawn"],["Начало восхода","sunrise"],["Конец восхода","sunriseEnd"],
-    ["Полдень","solarNoon"],["Начало заката","sunsetStart"],["Закат","sunset"],["Сумерки","dusk"],["Навигационные сумерки","nauticalDusk"],
-    ["Высота солнца","sunAltitude","°"],["Азимут солнца","sunAzimuth","°"],["Фаза луны","moonPhase",""],["Освещённость луны","moonIllumination"," %"],
+    ["Конец золотого часа","goldenHourEnd"],["Полдень","solarNoon"],["Золотой час","goldenHour"],
+    ["Начало заката","sunsetStart"],["Закат","sunset"],["Сумерки","dusk"],["Навигационные сумерки","nauticalDusk"],
+    ["Высота солнца","sunAltitude","°"],["Азимут солнца","sunAzimuth","°"],["Восход луны","moonrise"],["Заход луны","moonset"],
+    ["Фаза луны","moonPhase",""],["Освещённость луны","moonIllumination"," %"],
     ["Высота луны","moonAltitude","°"],["Азимут луны","moonAzimuth","°"],["Расстояние до луны","moonDistance"," км"],["Время суток","dayPeriod",""]];
   $("astro").innerHTML = rows.map(([a, k, suf]) => `<div><span>${a}</span><b>${s[k] !== undefined ? esc(k === "dayPeriod" ? cap(s[k]) : s[k]) + (suf || "") : "–"}</b></div>`).join("");
 }
