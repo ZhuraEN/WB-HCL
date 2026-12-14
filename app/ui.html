@@ -350,7 +350,7 @@
     <p class="hint">Необязательно. С датчиком вежливая подсветка в режиме «Когда темно» смотрит на него, а не на солнце, а будильник
       может не зажигать рассвет, если на улице уже светло. Без датчика «темно» — это солнце ниже горизонта.</p>
     <div class="rows">
-      <label class="frow wide"><span class="flabel">Датчик<small id="luxNow"></small></span><span class="fctl"><input type="text" id="luxCtl" list="ctlList" placeholder="не выбран" autocomplete="off"><span class="unit"></span></span></label>
+      <label class="frow wide"><span class="flabel">Датчик<small id="luxNow"></small></span><span class="fctl"><input type="text" id="luxCtl" list="luxList" placeholder="не выбран" autocomplete="off"><span class="unit"></span></span></label>
       <label class="frow"><span class="flabel">Темно, когда меньше</span><span class="fctl"><input type="number" id="darkLux" step="1" min="0"><span class="unit">лк</span></span></label>
       <label class="frow"><span class="flabel">Светло, когда больше<small>Для будильника</small></span><span class="fctl"><input type="number" id="brightLux" step="10" min="0"><span class="unit">лк</span></span></label>
     </div>
@@ -386,7 +386,7 @@
   <div class="ov-body" id="fxBody"></div>
   <div class="ov-foot"><span class="spacer"></span><button type="button" id="fxCancel">Отмена</button><button type="button" class="primary" id="fxSave">Сохранить</button></div>
 </div>
-<datalist id="ctlList"></datalist>
+<datalist id="motionList"></datalist><datalist id="luxList"></datalist>
 <div id="toast"></div>
 
 <script>
@@ -948,7 +948,8 @@ let CTLS = [], ctlsAt = 0;
 async function loadControls() {
   if (Date.now() - ctlsAt < 60000 && CTLS.length) return;
   try { CTLS = await api("/api/controls"); ctlsAt = Date.now(); } catch (e) { return; }
-  $("ctlList").innerHTML = CTLS.map(c => `<option value="${esc(c.id)}">${esc(c.title)}${c.units ? " (" + esc(c.units) + ")" : ""}</option>`).join("");
+  const opts = kind => CTLS.filter(c => c.kind === kind).map(c => `<option value="${esc(c.id)}">${esc(c.title)}${c.units ? " (" + esc(c.units) + ")" : ""}</option>`).join("");
+  $("motionList").innerHTML = opts("motion"); $("luxList").innerHTML = opts("lux");
 }
 const lightTitle = id => (S.lights.find(l => l.id === id) || S.lamps.find(l => l.id === id) || {}).title || id;
 const ctlTitle = id => (CTLS.find(c => c.id === id) || {}).title || id;
@@ -1100,7 +1101,7 @@ function editAlarm(a) {
   syncFx(); openFx();
 }
 
-const sensorRow = s => `<div class="sensor"><input type="text" list="ctlList" placeholder="устройство/канал" value="${esc(s.control || "")}" data-f="ctl" autocomplete="off">
+const sensorRow = s => `<div class="sensor"><input type="text" list="motionList" placeholder="устройство/канал" value="${esc(s.control || "")}" data-f="ctl" autocomplete="off">
   <input type="number" placeholder="порог" value="${s.threshold ?? ""}" data-f="thr" title="Движение, когда значение больше порога. Пусто — больше 0 (для переключателей — включён)">
   <button type="button" class="ibtn" data-act="rmSensor" title="Убрать датчик" aria-label="Убрать датчик">✕</button></div>`;
 
@@ -1111,8 +1112,10 @@ function editNight(n) {
   $("fxBody").innerHTML = `
     <section><h2>Датчики движения</h2>
       <div class="rows">${frow("Название", `<input type="text" id="f_name" value="${esc(n.name)}" maxlength="60">`, "", "", "wide")}</div>
-      <p class="hint">Начните вводить название устройства или канала. Порог нужен для датчиков, которые дают уровень движения числом
-        (например, у WB-MSW движение — больше 50). Пусто — движение, когда значение больше 0 или переключатель включён.</p>
+      <p class="hint">В списке — каналы движения и присутствия. Если вашего датчика там нет, введите <code>устройство/канал</code> вручную.
+        Порог нужен для датчиков, которые дают уровень движения числом (например, у WB-MSW движение — больше 50).
+        Пусто — движение, когда значение больше 0 или переключатель включён.</p>
+      ${CTLS.some(c => c.kind === "motion") ? "" : `<div class="note">Датчиков движения среди устройств не найдено — укажите канал вручную.</div>`}
       <div id="fxSensors">${n.sensors.map(sensorRow).join("")}</div>
       <button type="button" data-act="addSensor">Добавить датчик</button>
     </section>
@@ -1130,7 +1133,7 @@ function editNight(n) {
       <label class="check"><input type="checkbox" id="f_en" ${n.enabled ? "checked" : ""}> Подсветка включена</label>
     </section>
     <section><h2>Лампы</h2>${lampPicks(n.lamps)}</section>`;
-  loadControls(); syncFx(); openFx();
+  syncFx(); openFx();
 }
 
 $("fxSave").onclick = async () => {
@@ -1155,7 +1158,7 @@ $("fxSave").onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 $("addAlarm").onclick = () => editAlarm(null);
-$("addNight").onclick = () => editNight(null);
+$("addNight").onclick = async () => { await loadControls(); editNight(null); };
 
 function listHandler(kind) {
   return async e => {

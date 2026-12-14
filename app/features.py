@@ -26,6 +26,9 @@ ALARM_MIN_STEP_S = 5       # do not send the ramp faster than this
 SETTLE_S = 12              # a lamp's readback may lag our command this long (DALI fade, polling)
 LEVEL_TOL = 4              # % difference that counts as "someone changed the brightness"
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+# what the sensor pickers offer: motion / presence channels, and light level channels
+MOTION_RE = re.compile(r"motion|occupan|presence|\bpir\b|движени|присутств|занятост", re.I)
+LUX_RE = re.compile(r"illumin|\blux\b|освещённост|освещенност", re.I)
 
 
 def new_id() -> str:
@@ -576,8 +579,14 @@ class Features:
                     continue     # WB value types are many (lux, temperature, concentration…): keep all but these
                 t = m.get("title")
                 t = (t.get("ru") or t.get("en")) if isinstance(t, dict) else (t or ctl)
+                kind = None
+                words = f"{ctl} {t}"
+                if MOTION_RE.search(words) and m.get("readonly", True) is not False:
+                    kind = "motion"
+                elif m.get("type") == "lux" or str(m.get("units") or "").lower() in ("lx", "lux", "лк") or LUX_RE.search(words):
+                    kind = "lux"
                 out.append({"id": f"{dev_id}/{ctl}", "title": f"{self.svc.reg.title(dev_id)} | {t}",
-                            "type": m.get("type"), "units": m.get("units"),
+                            "type": m.get("type"), "units": m.get("units"), "kind": kind,
                             "value": dev.get("values", {}).get(ctl)})
         out.sort(key=lambda x: x["title"].lower())
         return out
