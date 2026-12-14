@@ -43,8 +43,9 @@ except ImportError:  # pragma: no cover - Python < 3.9
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import suncalc  # noqa: E402
+import features  # noqa: E402
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 APP_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = pathlib.Path(os.environ.get("WB_HCL_DATA", APP_DIR.parent))
@@ -122,6 +123,9 @@ DEFAULT_CONFIG = {
     },
     "lamps": {},
     "publish_suncalc": True,
+    "alarms": [],         # biodynamic alarm: sunrise in the room
+    "nightlights": [],    # courtesy night light on motion
+    "outdoor": {"control": None, "dark_lux": 10, "bright_lux": 400},
 }
 
 
@@ -388,8 +392,11 @@ class Service:
         self.target_k: float | None = None
         self.sun: dict = {}
         self.hcl_ctl_published: set[str] = set()
+        self.hcl_ctl_titles: dict[str, str] = {}
         self.history: list = []       # [(epoch_s, K)] of what HCL computed, last 24 h, for the UI chart
         self.history_saved_at = 0.0
+        self.OWN = OWN_DEVICES
+        self.features = features.Features(self)
         self.load_state()
         self.load_history()
 
@@ -444,6 +451,7 @@ class Service:
             rt.manual_at = s.get("at")
             rt.learned_min = s.get("learned_min")
             rt.learned_max = s.get("learned_max")
+        self.features.load(st.get("features") or {})
 
     def save_state(self) -> None:
         lamps = {}
@@ -451,7 +459,8 @@ class Service:
             if rt.manual or rt.learned_min or rt.learned_max:
                 lamps[lamp_id] = {"manual": rt.manual, "reason": rt.manual_reason, "at": rt.manual_at,
                                   "learned_min": rt.learned_min, "learned_max": rt.learned_max}
-        atomic_write(STATE_PATH, json.dumps({"lamps": lamps}, indent=2, ensure_ascii=False))
+        atomic_write(STATE_PATH, json.dumps({"lamps": lamps, "features": self.features.dump()},
+                                            indent=2, ensure_ascii=False))
 
     # -- helpers --
     @property
@@ -577,8 +586,13 @@ class Service:
         for order, lamp_id in enumerate(sorted(self.cfg["lamps"]), start=10):
             if self.lamp_cfg(lamp_id):
                 wanted["auto_" + safe_id(lamp_id)] = (lamp_id, order)
+        extra = {}
+        for order, a in enumerate(self.features.alarms(), start=200):
+            extra["alarm_" + a["id"]] = ("Будильник | " + a.get("name", ""), order, a.get("enabled", True))
+        for order, nl in enumerate(self.features.nights(), start=300):
+            extra["night_" + nl["id"]] = ("Подсветка | " + nl.get("name", ""), order, nl.get("enabled", True))
         for name in list(self.hcl_ctl_published):
-            if name not in wanted:
+            if name not in wanted and name not in extra:
                 await self.clear_control(HCL_DEV, name)
                 self.hcl_ctl_published.discard(name)
         for name, (lamp_id, order) in wanted.items():
@@ -588,6 +602,13 @@ class Service:
                     "title": ru("Авто | " + self.reg.title(lamp_id))})
                 self.hcl_ctl_published.add(name)
             await self.pub(f"/devices/{HCL_DEV}/controls/{name}", "0" if self.rt_of(lamp_id).manual else "1")
+        for name, (title, order, on) in extra.items():
+            if force or name not in self.hcl_ctl_published or self.hcl_ctl_titles.get(name) != title:
+                await self.publish_control(HCL_DEV, name, {"type": "switch", "readonly": False,
+                                                           "order": order, "title": ru(title)})
+                self.hcl_ctl_published.add(name)
+                self.hcl_ctl_titles[name] = title
+            await self.pub(f"/devices/{HCL_DEV}/controls/{name}", "1" if on else "0")
 
     def auto_ctl_lamp(self, ctl: str) -> str | None:
         for lamp_id in self.cfg["lamps"]:
@@ -719,8 +740,8 @@ class Service:
         if not info:
             return
         rt = self.rt_of(lamp_id)
-        if rt.manual:
-            return
+        if rt.manual or self.features.owner_of(lamp_id):
+            return     # manual mode, or the alarm / night light drives the lamp right now
         is_on = rt.on if info["power_control"] else True
         if not is_on and not self.hcl["send_when_off"]:
             return
@@ -836,6 +857,8 @@ class Service:
             self.reg.set_value(dev_id, ctl, payload)
             if dev_id in self.cfg["lamps"]:
                 await self.on_lamp_value(dev_id, ctl, payload)
+            if self.ready:
+                await self.features.on_value(dev_id, ctl, payload)
 
     async def on_command(self, dev_id: str, ctl: str, topic: str, payload: str) -> None:
         if dev_id == HCL_DEV:
@@ -853,8 +876,22 @@ class Service:
                     await self.set_auto(lamp_id, "включено вручную через MQTT")
                 else:
                     await self.set_manual(lamp_id, "выключено через MQTT")
+                return
+            for kind, items in (("alarm_", self.features.alarms()), ("night_", self.features.nights())):
+                for it in items:
+                    if ctl == kind + it["id"]:
+                        it["enabled"] = on
+                        self.save_config()
+                        if not on and kind == "alarm_":
+                            await self.features.alarm_stop(it["id"])
+                        if not on and kind == "night_":
+                            await self.features.night_off(it["id"])
+                        await self.pub(f"/devices/{HCL_DEV}/controls/{ctl}", "1" if on else "0")
             return
-        if dev_id not in self.cfg["lamps"] or self.is_echo(topic, payload):
+        if self.is_echo(topic, payload):
+            return
+        await self.features.on_foreign_command(dev_id, ctl)
+        if dev_id not in self.cfg["lamps"]:
             return
         if not self.lamp_active(dev_id) or not self.ready:
             return
@@ -1061,8 +1098,9 @@ class Service:
             rt.last_sent_k = None  # resend everything after a (re)connect
         self.wake.set()
         timer_task = asyncio.create_task(self.timer_loop())
+        feat_task = asyncio.create_task(self.features_loop())
         stop_task = asyncio.create_task(self.stop.wait())
-        tasks = [msg_task, timer_task, stop_task]
+        tasks = [msg_task, timer_task, feat_task, stop_task]
         log.info("Running: %d lamp(s) under HCL", sum(1 for k in self.cfg["lamps"] if self.lamp_cfg(k)))
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -1073,6 +1111,11 @@ class Service:
         for t in done:
             if t is not stop_task and not t.cancelled() and t.exception() is not None:
                 raise t.exception()
+
+    async def features_loop(self) -> None:
+        while True:
+            await self.features.tick()
+            await asyncio.sleep(features.TICK_S)
 
     async def mqtt_supervisor(self) -> None:
         while not self.stop.is_set():
@@ -1124,6 +1167,12 @@ class Service:
             "utc_offset_s": datetime.now(self.tz()).utcoffset().total_seconds(),
             "history": self.history,
             "lamps": lamps,
+            "lights": self.features.lights_view(),
+            "alarms": [self.features.alarm_view(a) for a in self.features.alarms()],
+            "nights": [self.features.night_view(n) for n in self.features.nights()],
+            "outdoor": dict(self.features.outdoor(), lux=self.features.outdoor_lux(),
+                            dark=self.features.is_dark(), bright=self.features.is_bright()),
+            "owners": {k: o.owner for k, o in self.features.owned.items()},
         }
 
     def lamp_view(self, dev_id: str, info: dict | None) -> dict:
@@ -1276,6 +1325,85 @@ class Service:
         await self.set_auto(lamp_id, "сброшено в веб-интерфейсе")
         return {"ok": True}
 
+    async def api_alarm(self, b: dict) -> dict:
+        f = self.features
+        act, aid = b.get("action"), str(b.get("id") or "")
+        items = f.alarms()
+        old = next((x for x in items if x["id"] == aid), None)
+        if act == "save":
+            try:
+                a = f.clean_alarm(b.get("alarm") or {}, old)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            if old:
+                if old.get("lamps") != a["lamps"] or not a["enabled"]:
+                    await f.alarm_stop(a["id"])
+                items[items.index(old)] = a
+            else:
+                items.append(a)
+            self.save_config()
+            await self.sync_auto_controls()
+            return {"ok": True, "id": a["id"]}
+        if not old:
+            return {"ok": False, "error": "Будильник не найден"}
+        if act == "delete":
+            await f.alarm_stop(aid)
+            items.remove(old)
+            f.alarm_rt.pop(aid, None)
+            self.save_config()
+            await self.sync_auto_controls()
+        elif act == "test":
+            await f.alarm_test(aid, max(20, min(600, int(b.get("seconds") or 60))))
+        elif act == "stop":
+            await f.alarm_stop(aid)
+        else:
+            return {"ok": False, "error": "unknown action"}
+        return {"ok": True}
+
+    async def api_night(self, b: dict) -> dict:
+        f = self.features
+        act, nid = b.get("action"), str(b.get("id") or "")
+        items = f.nights()
+        old = next((x for x in items if x["id"] == nid), None)
+        if act == "save":
+            try:
+                nl = f.clean_night(b.get("night") or {}, old)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            if old:
+                if not nl["enabled"] or old.get("lamps") != nl["lamps"]:
+                    await f.night_off(nl["id"])
+                items[items.index(old)] = nl
+            else:
+                items.append(nl)
+            self.save_config()
+            await self.sync_auto_controls()
+            return {"ok": True, "id": nl["id"]}
+        if not old:
+            return {"ok": False, "error": "Подсветка не найдена"}
+        if act == "delete":
+            await f.night_off(nid)
+            items.remove(old)
+            f.night_rt.pop(nid, None)
+            self.save_config()
+            await self.sync_auto_controls()
+        elif act == "off":
+            await f.night_off(nid)
+        else:
+            return {"ok": False, "error": "unknown action"}
+        return {"ok": True}
+
+    async def api_outdoor(self, b: dict) -> dict:
+        o = self.features.outdoor()
+        ctl = str(b.get("control") or "").strip()
+        o["control"] = ctl if "/" in ctl else None
+        for k, lo, hi in (("dark_lux", 0, 100000), ("bright_lux", 0, 200000)):
+            v = features.num(b.get(k))
+            if v is not None:
+                o[k] = max(lo, min(hi, v))
+        self.save_config()
+        return {"ok": True}
+
 
 def make_app(svc: Service) -> web.Application:
     @web.middleware
@@ -1316,6 +1444,18 @@ def make_app(svc: Service) -> web.Application:
     async def auto(r):
         return web.json_response(await svc.api_auto(await body(r)))
 
+    async def alarm(r):
+        return web.json_response(await svc.api_alarm(await body(r)))
+
+    async def night(r):
+        return web.json_response(await svc.api_night(await body(r)))
+
+    async def outdoor(r):
+        return web.json_response(await svc.api_outdoor(await body(r)))
+
+    async def controls(_r):
+        return web.json_response(svc.features.controls_view(), headers={"Cache-Control": "no-store"})
+
     app = web.Application(middlewares=[csrf])
     app.router.add_get("/", index)
     app.router.add_get("/api/state", state)
@@ -1324,6 +1464,10 @@ def make_app(svc: Service) -> web.Application:
     app.router.add_post("/api/hcl", hcl)
     app.router.add_post("/api/lamp", lamp)
     app.router.add_post("/api/auto", auto)
+    app.router.add_post("/api/alarm", alarm)
+    app.router.add_post("/api/night", night)
+    app.router.add_post("/api/outdoor", outdoor)
+    app.router.add_get("/api/controls", controls)
     return app
 
 

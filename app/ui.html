@@ -148,6 +148,18 @@
          border-radius:11px; font-size:12.5px; line-height:1; font-weight:400; white-space:nowrap; background:var(--pill-bg); color:var(--muted); }
   .tag.auto { color:var(--ok); } .tag.manual { color:var(--warn); } .tag.lit { color:var(--text); }
   .note { color:var(--warn); font-size:13px; margin-top:6px; }
+  .tag.run { color:var(--accent); }
+  .fx-list .lamp .ctl { flex-direction:row; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+  .fx-list .lamp .ctl button { height:34px; box-sizing:border-box; }
+  .days { display:flex; gap:6px; flex-wrap:wrap; }
+  .days button { min-width:42px; height:34px; padding:0 8px; }
+  .days button.on, .seg button.on { background:var(--accent); color:var(--accent-text); border-color:var(--accent); }
+  .picks { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:2px 20px; }
+  .picks .check { margin:6px 0; }
+  .sensor { display:grid; grid-template-columns:minmax(0,1fr) 120px 34px; gap:8px; align-items:center; margin:8px 0; }
+  .sensor input { height:34px; box-sizing:border-box; }
+  .sensor .ibtn { width:34px; height:34px; padding:0; }
+  .fctl input[type=time] { background:var(--bg); color:var(--text); border:1px solid var(--ghost-border); border-radius:8px; padding:6px 10px; font:inherit; color-scheme:light dark; }
   .swatch { display:inline-block; width:12px; height:12px; border-radius:50%; border:1px solid var(--line); vertical-align:-1px; margin-right:6px; }
   code { font:12.5px ui-monospace,Consolas,monospace; color:var(--muted); }
   @media (max-width:640px) { .lamp { grid-template-columns:1fr; } .lamp .ctl { align-items:flex-start; } .lamp .lim { justify-content:flex-start; } }
@@ -223,13 +235,14 @@
   <div class="htitle"><h1>Human Centric Lighting (HCL) | Биодинамическое освещение</h1></div>
   <div class="hacts">
     <span class="pill" id="link"><span class="dot" id="linkdot"></span><span id="linktext">Связь…</span></span>
+    <button id="openSettings" type="button">Настройки</button>
     <button id="openLook" type="button">Оформление</button>
     <button id="fullPage" type="button"></button>
   </div>
 </header>
 
 <main>
-  <div class="alert" id="nocoords" hidden>Сначала укажите координаты в разделе «Местоположение»: без них нельзя рассчитать положение солнца.</div>
+  <div class="alert" id="nocoords" hidden>Сначала укажите координаты: без них нельзя рассчитать положение солнца. <span class="spacer"></span><button type="button" class="primary" id="openSettings2">Настройки</button></div>
 
   <div class="tiles">
     <div class="card tile"><div class="label" id="klabel">Цветовая температура</div><div class="value"><span class="ksw" id="ksw"></span><span id="bigk">–</span></div></div>
@@ -257,36 +270,20 @@
     <div id="lamps"></div>
   </div>
 
-  <div class="sec"><h2>Настройки HCL</h2></div>
-  <div class="card" id="hclform">
-    <label class="check"><input type="checkbox" id="h_enabled"> HCL включён</label>
-    <label class="check"><input type="checkbox" id="h_send_when_off"> Задавать оттенок и выключенным лампам</label>
-    <div class="rows">
-      <label class="frow"><span class="flabel">Ночью</span><span class="fctl"><input type="number" id="h_night_k" step="10"><span class="unit">K</span></span></label>
-      <label class="frow"><span class="flabel">На горизонте</span><span class="fctl"><input type="number" id="h_horizon_k" step="10"><span class="unit">K</span></span></label>
-      <label class="frow"><span class="flabel">Максимум днём</span><span class="fctl"><input type="number" id="h_max_k" step="10"><span class="unit">K</span></span></label>
-      <label class="frow"><span class="flabel">Начало сумерек<small>Высота солнца</small></span><span class="fctl"><input type="number" id="h_dawn_angle" step="0.5"><span class="unit">°</span></span></label>
-      <label class="frow"><span class="flabel">Горизонт</span><span class="fctl"><input type="number" id="h_horizon_angle" step="0.5"><span class="unit">°</span></span></label>
-      <label class="frow"><span class="flabel">Максимум достигается при</span><span class="fctl"><input type="number" id="h_max_angle" step="1"><span class="unit">°</span></span></label>
-      <label class="frow"><span class="flabel">Плавность<small>0,01 — очень плавно, 1 — без сглаживания</small></span><span class="fctl"><input type="number" id="h_smooth" step="0.01" min="0.01" max="1"><span class="unit"></span></span></label>
-      <label class="frow"><span class="flabel">Шаг округления</span><span class="fctl"><input type="number" id="h_step_k" step="1"><span class="unit">K</span></span></label>
-      <label class="frow"><span class="flabel">Пересчёт каждые</span><span class="fctl"><input type="number" id="h_interval_s" step="5"><span class="unit">с</span></span></label>
-      <label class="frow"><span class="flabel">Пауза проверки после команды</span><span class="fctl"><input type="number" id="h_grace_s" step="1"><span class="unit">с</span></span></label>
-    </div>
-    <div class="row"><span class="small muted">Пунктир на графике меняется сразу, пока вы правите значения. Применяются они после сохранения.</span>
-      <span class="spacer"></span><button type="button" id="resethcl">Отменить правки</button><button type="button" class="primary" id="savehcl">Сохранить</button></div>
+  <div class="sec"><h2>Биодинамический будильник</h2></div>
+  <div class="card fx-list">
+    <p class="hint">Рассвет в комнате: лампа плавно разгорается от 1 % до заданной яркости к времени пробуждения, оттенок меняется
+      от тёплого к дневному. Лампы, которые к началу уже горят, не трогаются. Любое ваше действие с лампой останавливает для неё рассвет.</p>
+    <div id="alarms"></div>
+    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addAlarm">Добавить будильник</button></div>
   </div>
 
-  <div class="sec"><h2>Местоположение</h2></div>
-  <div class="card">
-    <div class="rows">
-      <label class="frow"><span class="flabel">Широта</span><span class="fctl"><input type="number" id="lat" step="0.000001" placeholder="55.751244"><span class="unit">°</span></span></label>
-      <label class="frow"><span class="flabel">Долгота</span><span class="fctl"><input type="number" id="lon" step="0.000001" placeholder="37.618423"><span class="unit">°</span></span></label>
-      <label class="frow"><span class="flabel">Часовой пояс</span><span class="fctl"><select id="tz"></select><span class="unit"></span></span></label>
-    </div>
-    <div class="row"><label class="check" style="margin:0;align-items:flex-start"><input type="checkbox" id="pubsun" style="margin-top:3px"><span>Публиковать устройство «Астрономические данные»
-        <small class="muted" style="display:block">В MQTT: <code>/devices/suncalc</code>. Время восхода, заката и сумерек, положение солнца и луны, время суток для ваших правил. HCL работает и без него.</small></span></label>
-      <span class="spacer"></span><button type="button" class="primary" id="saveloc">Сохранить</button></div>
+  <div class="sec"><h2>Вежливая подсветка</h2></div>
+  <div class="card fx-list">
+    <p class="hint">Ночной свет по датчику движения: выключенные лампы включаются на небольшую тёплую яркость и гаснут, когда движения нет.
+      Лампы, которые уже горят, не трогаются; если вы сами измените яркость или выключите лампу, подсветка её больше не выключит.</p>
+    <div id="nights"></div>
+    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addNight">Добавить подсветку</button></div>
   </div>
 
   <div class="sec"><h2>Небесный календарь</h2></div>
@@ -303,6 +300,56 @@
   </div>
 </main>
 
+<div class="overlay" id="settings" role="dialog" aria-modal="true" aria-labelledby="setTitle" hidden>
+  <div class="ov-head"><h1 id="setTitle">Настройки</h1></div>
+  <div class="ov-body">
+    <section id="hclform">
+      <h2>Настройки HCL</h2>
+    <label class="check"><input type="checkbox" id="h_enabled"> HCL включён</label>
+    <label class="check"><input type="checkbox" id="h_send_when_off"> Задавать оттенок и выключенным лампам</label>
+    <div class="rows">
+      <label class="frow"><span class="flabel">Ночью</span><span class="fctl"><input type="number" id="h_night_k" step="10"><span class="unit">K</span></span></label>
+      <label class="frow"><span class="flabel">На горизонте</span><span class="fctl"><input type="number" id="h_horizon_k" step="10"><span class="unit">K</span></span></label>
+      <label class="frow"><span class="flabel">Максимум днём</span><span class="fctl"><input type="number" id="h_max_k" step="10"><span class="unit">K</span></span></label>
+      <label class="frow"><span class="flabel">Начало сумерек<small>Высота солнца</small></span><span class="fctl"><input type="number" id="h_dawn_angle" step="0.5"><span class="unit">°</span></span></label>
+      <label class="frow"><span class="flabel">Горизонт</span><span class="fctl"><input type="number" id="h_horizon_angle" step="0.5"><span class="unit">°</span></span></label>
+      <label class="frow"><span class="flabel">Максимум достигается при</span><span class="fctl"><input type="number" id="h_max_angle" step="1"><span class="unit">°</span></span></label>
+      <label class="frow"><span class="flabel">Плавность<small>0,01 — очень плавно, 1 — без сглаживания</small></span><span class="fctl"><input type="number" id="h_smooth" step="0.01" min="0.01" max="1"><span class="unit"></span></span></label>
+      <label class="frow"><span class="flabel">Шаг округления</span><span class="fctl"><input type="number" id="h_step_k" step="1"><span class="unit">K</span></span></label>
+      <label class="frow"><span class="flabel">Пересчёт каждые</span><span class="fctl"><input type="number" id="h_interval_s" step="5"><span class="unit">с</span></span></label>
+      <label class="frow"><span class="flabel">Пауза проверки после команды</span><span class="fctl"><input type="number" id="h_grace_s" step="1"><span class="unit">с</span></span></label>
+    </div>
+    <div class="row"><span class="small muted">Пока правки не сохранены, график на главной показывает их пунктиром. Применяются они после сохранения.</span>
+      <span class="spacer"></span><button type="button" id="resethcl">Отменить правки</button><button type="button" class="primary" id="savehcl">Сохранить</button></div>
+    </section>
+
+    <section>
+      <h2>Местоположение</h2>
+    <div class="rows">
+      <label class="frow"><span class="flabel">Широта</span><span class="fctl"><input type="number" id="lat" step="0.000001" placeholder="55.751244"><span class="unit">°</span></span></label>
+      <label class="frow"><span class="flabel">Долгота</span><span class="fctl"><input type="number" id="lon" step="0.000001" placeholder="37.618423"><span class="unit">°</span></span></label>
+      <label class="frow"><span class="flabel">Часовой пояс</span><span class="fctl"><select id="tz"></select><span class="unit"></span></span></label>
+    </div>
+    <div class="row"><label class="check" style="margin:0;align-items:flex-start"><input type="checkbox" id="pubsun" style="margin-top:3px"><span>Публиковать устройство «Астрономические данные»
+        <small class="muted" style="display:block">В MQTT: <code>/devices/suncalc</code>. Время восхода, заката и сумерек, положение солнца и луны, время суток для ваших правил. HCL работает и без него.</small></span></label>
+      <span class="spacer"></span><button type="button" class="primary" id="saveloc">Сохранить</button></div>
+    </section>
+
+    <section>
+      <h2>Уличный датчик освещённости</h2>
+    <p class="hint">Необязательно. С датчиком вежливая подсветка в режиме «Когда темно» смотрит на него, а не на солнце, а будильник
+      может не зажигать рассвет, если на улице уже светло. Без датчика «темно» — это солнце ниже горизонта.</p>
+    <div class="rows">
+      <label class="frow wide"><span class="flabel">Датчик<small id="luxNow"></small></span><span class="fctl"><input type="text" id="luxCtl" list="ctlList" placeholder="не выбран" autocomplete="off"><span class="unit"></span></span></label>
+      <label class="frow"><span class="flabel">Темно, когда меньше</span><span class="fctl"><input type="number" id="darkLux" step="1" min="0"><span class="unit">лк</span></span></label>
+      <label class="frow"><span class="flabel">Светло, когда больше<small>Для будильника</small></span><span class="fctl"><input type="number" id="brightLux" step="10" min="0"><span class="unit">лк</span></span></label>
+    </div>
+    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="saveLux">Сохранить</button></div>
+    </section>
+
+  </div>
+  <div class="ov-foot"><span class="spacer"></span><button type="button" class="primary" id="setDone">Готово</button></div>
+</div>
 <div class="overlay" id="look" role="dialog" aria-modal="true" aria-labelledby="lookTitle" hidden>
   <div class="ov-head"><h1 id="lookTitle">Оформление</h1></div>
   <div class="ov-body">
@@ -324,6 +371,12 @@
   </div>
   <div class="ov-foot"><span class="spacer"></span><button type="button" class="primary" id="lookDone">Готово</button></div>
 </div>
+<div class="overlay" id="fx" role="dialog" aria-modal="true" aria-labelledby="fxTitle" hidden>
+  <div class="ov-head"><h1 id="fxTitle"></h1></div>
+  <div class="ov-body" id="fxBody"></div>
+  <div class="ov-foot"><span class="spacer"></span><button type="button" id="fxCancel">Отмена</button><button type="button" class="primary" id="fxSave">Сохранить</button></div>
+</div>
+<datalist id="ctlList"></datalist>
 <div id="toast"></div>
 
 <script>
@@ -406,6 +459,11 @@ if (mqLight && mqLight.addEventListener) mqLight.addEventListener("change", () =
 $("openLook").onclick = () => { $("look").hidden = false; document.body.classList.add("ovopen"); };
 const closeLook = () => { $("look").hidden = true; document.body.classList.remove("ovopen"); };
 $("lookDone").onclick = closeLook;
+const openSettings = () => { $("settings").hidden = false; document.body.classList.add("ovopen"); };
+const closeSettings = () => { $("settings").hidden = true; document.body.classList.remove("ovopen"); };
+$("openSettings").onclick = openSettings; $("openSettings2").onclick = openSettings;
+$("setDone").onclick = closeSettings;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("settings").hidden && $("fx").hidden) closeSettings(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("look").hidden) closeLook(); });
 $("bgBlurOn").onchange = e => { look.blur_on = e.target.checked; saveLook(); applyLook(); };
 $("bgBlur").oninput = e => { look.blur = +e.target.value; saveLook(); applyLook(); };
@@ -657,6 +715,8 @@ async function refresh(force) {
   try { S = await api("/api/state"); }
   catch (e) { $("linkdot").className = "dot bad"; $("linktext").textContent = "Нет связи"; return; }
   renderTiles(); renderLamps(); renderAstro(); fillForms(force); drawChart();
+  renderAlarms(); renderNights(); renderLux();
+  if (!CTLS.length) loadControls().then(() => { renderNights(); });
 }
 async function loadTz() {
   const list = await api("/api/timezones");
@@ -715,6 +775,245 @@ $("lamps").addEventListener("change", async e => {
   try { await api("/api/lamp", { id, enabled:e.target.checked }); toast(e.target.checked ? "HCL управляет оттенком лампы" : "HCL больше не управляет лампой"); refresh(); }
   catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
 });
+
+/* ---------- biodynamic alarm, courtesy night light, outdoor light sensor ---------- */
+const DAYS = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"];
+let CTLS = [], ctlsAt = 0;
+async function loadControls() {
+  if (Date.now() - ctlsAt < 60000 && CTLS.length) return;
+  try { CTLS = await api("/api/controls"); ctlsAt = Date.now(); } catch (e) { return; }
+  $("ctlList").innerHTML = CTLS.map(c => `<option value="${esc(c.id)}">${esc(c.title)}${c.units ? " (" + esc(c.units) + ")" : ""}</option>`).join("");
+}
+const lightTitle = id => (S.lights.find(l => l.id === id) || S.lamps.find(l => l.id === id) || {}).title || id;
+const ctlTitle = id => (CTLS.find(c => c.id === id) || {}).title || id;
+const hm = ts => new Date(ts * 1000).toLocaleTimeString("ru-RU", { hour:"2-digit", minute:"2-digit", timeZone:S.location.timezone || undefined });
+const dayName = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", { weekday:"short", day:"numeric", month:"numeric", timeZone:S.location.timezone || undefined });
+function daysText(d) {
+  if (!d || !d.length || d.length === 7) return "каждый день";
+  const k = d.join(",");
+  if (k === "1,2,3,4,5") return "по будням";
+  if (k === "6,7") return "по выходным";
+  return d.map(i => DAYS[i - 1]).join(", ");
+}
+
+function renderAlarms() {
+  const box = $("alarms");
+  if (!S.alarms.length) { box.innerHTML = `<div class="muted">Будильников пока нет.</div>`; return; }
+  box.innerHTML = S.alarms.map(a => {
+    const when = a.mode === "sun"
+      ? `по восходу солнца${a.sun_offset_min ? (a.sun_offset_min > 0 ? " + " : " − ") + Math.abs(a.sun_offset_min) + " мин" : ""}${a.not_before ? ", не раньше " + a.not_before : ""}`
+      : `в ${a.time}`;
+    const state = a.testing ? `<span class="tag run">проверка</span>` : a.running ? `<span class="tag run">идёт рассвет</span>` : "";
+    const next = a.next_wake ? `Следующий: ${dayName(a.next_wake)}, рассвет ${hm(a.next_start)}–${hm(a.next_wake)}` : (a.enabled ? "В ближайшие дни не сработает" : "");
+    const tail = a.off_after_min ? `, выключить через ${a.off_after_min} мин` : "";
+    return `<div class="lamp" data-id="${esc(a.id)}">
+      <div>
+        <div class="name"><span>${esc(a.name)}</span>${a.enabled ? "" : `<span class="tag">выключен</span>`}${state}</div>
+        <div class="meta">${esc(daysText(a.days))}, ${esc(when)} · ${a.duration_min} мин · до ${a.level} % · ${a.start_k} → ${a.end_k ? a.end_k + " K" : "как HCL"}${tail}</div>
+        <div class="meta">${a.lamps.map(x => esc(lightTitle(x))).join(", ")}</div>
+        <div class="row small muted">${esc(next)}</div>
+        ${a.skipped ? `<div class="note">Последний рассвет пропущен: ${esc(a.skipped)}</div>` : ""}
+      </div>
+      <div class="ctl">
+        <label class="check" style="margin:0"><input type="checkbox" data-act="en" ${a.enabled ? "checked" : ""}> Включён</label>
+        ${a.running || a.testing ? `<button type="button" data-act="stop">Остановить</button>` : `<button type="button" data-act="test" title="Весь рассвет за минуту, потом лампы вернутся как были">Проверить</button>`}
+        <button type="button" data-act="edit">Изменить</button>
+        <button type="button" data-act="del">Удалить</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderNights() {
+  const box = $("nights");
+  if (!S.nights.length) { box.innerHTML = `<div class="muted">Подсветок пока нет.</div>`; return; }
+  const per = n => n.period === "time" ? `с ${n.from} до ${n.to}` : n.period === "always" ? "всегда" : "когда темно";
+  box.innerHTML = S.nights.map(n => {
+    const state = n.lit.length ? `<span class="tag run">горит</span>` : n.motion ? `<span class="tag lit">движение</span>` : "";
+    return `<div class="lamp" data-id="${esc(n.id)}">
+      <div>
+        <div class="name"><span>${esc(n.name)}</span>${n.enabled ? "" : `<span class="tag">выключена</span>`}${state}</div>
+        <div class="meta">${esc(per(n))} · ${n.level} % · ${n.colour_k ? n.colour_k + " K" : "самый тёплый оттенок"} · гаснет через ${n.timeout_s} с без движения</div>
+        <div class="meta">Датчики: ${n.sensors.map(x => esc(ctlTitle(x.control))).join(", ")}</div>
+        <div class="meta">Лампы: ${n.lamps.map(x => esc(lightTitle(x))).join(", ")}</div>
+        <div class="row small muted">${n.in_period ? "Сейчас работает" : "Сейчас не работает: вне заданного времени"}${n.last_motion ? " · последнее движение в " + hm(n.last_motion) : ""}</div>
+      </div>
+      <div class="ctl">
+        <label class="check" style="margin:0"><input type="checkbox" data-act="en" ${n.enabled ? "checked" : ""}> Включена</label>
+        ${n.lit.length ? `<button type="button" data-act="off">Погасить</button>` : ""}
+        <button type="button" data-act="edit">Изменить</button>
+        <button type="button" data-act="del">Удалить</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+let luxDirty = false;
+function renderLux() {
+  const o = S.outdoor || {};
+  $("luxNow").textContent = o.control ? (o.lux != null ? `Сейчас ${Math.round(o.lux)} лк — ${o.dark ? "темно" : o.bright ? "светло" : "сумрачно"}` : "Нет данных от датчика") : (o.dark ? "Без датчика: сейчас темно по солнцу" : "Без датчика: сейчас светло по солнцу");
+  if (luxDirty) return;
+  $("luxCtl").value = o.control || ""; $("darkLux").value = o.dark_lux ?? 10; $("brightLux").value = o.bright_lux ?? 400;
+}
+["luxCtl","darkLux","brightLux"].forEach(id => $(id).addEventListener("input", () => luxDirty = true));
+$("luxCtl").addEventListener("focus", loadControls);
+$("saveLux").onclick = async () => {
+  try {
+    await api("/api/outdoor", { control:$("luxCtl").value.trim(), dark_lux:$("darkLux").value, bright_lux:$("brightLux").value });
+    luxDirty = false; toast("Датчик освещённости сохранён"); refresh();
+  } catch (e) { toast(e.message, true); }
+};
+
+/* ---- editor overlay ---- */
+let fxKind = null, fxId = null;
+const openFx = () => { $("fx").hidden = false; document.body.classList.add("ovopen"); $("fxBody").scrollTop = 0; };
+const closeFx = () => { $("fx").hidden = true; document.body.classList.remove("ovopen"); fxKind = fxId = null; };
+$("fxCancel").onclick = closeFx;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("fx").hidden) closeFx(); });
+
+function lampPicks(selected) {
+  if (!S.lights.length) return `<div class="muted">Не найдено ламп, у которых можно задать яркость.</div>`;
+  return `<div class="picks">${S.lights.map(l => `<label class="check"><input type="checkbox" name="lamp" value="${esc(l.id)}" ${selected.includes(l.id) ? "checked" : ""}>
+    <span>${esc(l.title)}${l.cct ? ` <span class="muted small">· оттенок</span>` : ""}</span></label>`).join("")}</div>`;
+}
+const seg = (name, opts, cur) => `<div class="seg" data-seg="${name}">${opts.map(([v, t]) => `<button type="button" data-v="${v}" class="${v === cur ? "on" : ""}">${t}</button>`).join("")}</div>`;
+const segVal = name => ($("fxBody").querySelector(`[data-seg=${name}] .on`) || {}).dataset?.v;
+const fv = id => $("fxBody").querySelector("#" + id).value;
+const fc = id => $("fxBody").querySelector("#" + id).checked;
+$("fxBody").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const sg = b.closest("[data-seg]");
+  if (sg) { sg.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); syncFx(); return; }
+  if (b.closest(".days")) { b.classList.toggle("on"); return; }
+  if (b.dataset.act === "addSensor") { $("fxSensors").insertAdjacentHTML("beforeend", sensorRow({})); return; }
+  if (b.dataset.act === "rmSensor") { b.closest(".sensor").remove(); }
+});
+function syncFx() {
+  const B = $("fxBody");
+  if (fxKind === "alarm") {
+    const sun = segVal("mode") === "sun";
+    B.querySelectorAll(".m-time").forEach(x => x.hidden = sun);
+    B.querySelectorAll(".m-sun").forEach(x => x.hidden = !sun);
+  } else if (fxKind === "night") {
+    B.querySelectorAll(".p-time").forEach(x => x.hidden = segVal("period") !== "time");
+  }
+}
+const frow = (label, ctl, unit, small, cls) => `<label class="frow ${cls || ""}"><span class="flabel">${label}${small ? `<small>${small}</small>` : ""}</span><span class="fctl">${ctl}<span class="unit">${unit || ""}</span></span></label>`;
+
+function editAlarm(a) {
+  fxKind = "alarm"; fxId = a ? a.id : null;
+  a = Object.assign({ name:"Будильник", enabled:true, mode:"time", time:"07:00", days:[1,2,3,4,5], sun_offset_min:0, not_before:null,
+    duration_min:30, level:100, start_k:1800, end_k:null, off_after_min:0, skip_if_bright:false, lamps:[] }, a || {});
+  $("fxTitle").textContent = fxId ? "Будильник: " + a.name : "Новый будильник";
+  const hasLux = !!(S.outdoor && S.outdoor.control);
+  $("fxBody").innerHTML = `
+    <section><h2>Когда</h2>
+      <div class="rows">${frow("Название", `<input type="text" id="f_name" value="${esc(a.name)}" maxlength="60">`, "", "", "wide")}</div>
+      <p class="hint">«По восходу солнца» — для комнат без окон: свет загорается вместе с настоящим рассветом за окном.</p>
+      ${seg("mode", [["time","По времени"],["sun","По восходу солнца"]], a.mode)}
+      <div class="rows" style="margin-top:12px">
+        <div class="m-time">${frow("Проснуться в", `<input type="time" id="f_time" value="${esc(a.time)}">`)}</div>
+        <div class="m-sun">${frow("Сдвиг от восхода", `<input type="number" id="f_off" value="${a.sun_offset_min}" step="5" min="-180" max="180">`, "мин", "Минус — раньше восхода")}</div>
+        <div class="m-sun">${frow("Не раньше", `<input type="time" id="f_nb" value="${esc(a.not_before || "")}">`, "", "Необязательно: летом солнце встаёт слишком рано")}</div>
+      </div>
+      <div class="frow wide"><span class="flabel">Дни недели<small>Ни одного — каждый день</small></span><span class="fctl"><span class="days">${DAYS.map((d, i) => `<button type="button" data-d="${i + 1}" class="${a.days.includes(i + 1) ? "on" : ""}">${d}</button>`).join("")}</span></span></div>
+    </section>
+    <section><h2>Рассвет</h2>
+      <div class="rows">
+        ${frow("Длительность рассвета", `<input type="number" id="f_dur" value="${a.duration_min}" min="5" max="120" step="5">`, "мин", "Заканчивается ко времени пробуждения")}
+        ${frow("Яркость в конце", `<input type="number" id="f_level" value="${a.level}" min="5" max="100" step="5">`, "%")}
+        ${frow("Оттенок в начале", `<input type="number" id="f_k0" value="${a.start_k}" min="1000" max="10000" step="100">`, "K")}
+        ${frow("Оттенок в конце", `<input type="number" id="f_k1" value="${a.end_k ?? ""}" min="1000" max="10000" step="100" placeholder="как HCL">`, "K", "Пусто — как сейчас считает HCL")}
+        ${frow("Выключить через", `<input type="number" id="f_tail" value="${a.off_after_min}" min="0" max="240" step="5">`, "мин", "0 — оставить свет включённым")}
+      </div>
+      <label class="check"><input type="checkbox" id="f_bright" ${a.skip_if_bright ? "checked" : ""} ${hasLux ? "" : "disabled"}> Не зажигать, если на улице уже светло${hasLux ? "" : ` <span class="muted small">— нужен уличный датчик освещённости</span>`}</label>
+      <label class="check"><input type="checkbox" id="f_en" ${a.enabled ? "checked" : ""}> Будильник включён</label>
+    </section>
+    <section><h2>Лампы</h2><p class="hint">Лампы с оттенком меняют и цвет: от тёплого к дневному. Остальные только разгораются.</p>${lampPicks(a.lamps)}</section>`;
+  syncFx(); openFx();
+}
+
+const sensorRow = s => `<div class="sensor"><input type="text" list="ctlList" placeholder="устройство/канал" value="${esc(s.control || "")}" data-f="ctl" autocomplete="off">
+  <input type="number" placeholder="порог" value="${s.threshold ?? ""}" data-f="thr" title="Движение, когда значение больше порога. Пусто — больше 0 (для переключателей — включён)">
+  <button type="button" class="ibtn" data-act="rmSensor" title="Убрать датчик" aria-label="Убрать датчик">✕</button></div>`;
+
+function editNight(n) {
+  fxKind = "night"; fxId = n ? n.id : null;
+  n = Object.assign({ name:"Подсветка", enabled:true, sensors:[{}], lamps:[], level:10, colour_k:null, period:"dark", from:"23:00", to:"07:00", timeout_s:120 }, n || {});
+  $("fxTitle").textContent = fxId ? "Подсветка: " + n.name : "Новая подсветка";
+  $("fxBody").innerHTML = `
+    <section><h2>Датчики движения</h2>
+      <div class="rows">${frow("Название", `<input type="text" id="f_name" value="${esc(n.name)}" maxlength="60">`, "", "", "wide")}</div>
+      <p class="hint">Начните вводить название устройства или канала. Порог нужен для датчиков, которые дают уровень движения числом
+        (например, у WB-MSW движение — больше 50). Пусто — движение, когда значение больше 0 или переключатель включён.</p>
+      <div id="fxSensors">${n.sensors.map(sensorRow).join("")}</div>
+      <button type="button" data-act="addSensor">Добавить датчик</button>
+    </section>
+    <section><h2>Когда работает</h2>
+      ${seg("period", [["dark","Когда темно"],["time","По времени"],["always","Всегда"]], n.period)}
+      <p class="hint" style="margin-top:10px">«Когда темно» — по уличному датчику освещённости, а без него — пока солнце ниже горизонта.</p>
+      <div class="rows p-time">${frow("С", `<input type="time" id="f_from" value="${esc(n.from)}">`)}${frow("До", `<input type="time" id="f_to" value="${esc(n.to)}">`)}</div>
+    </section>
+    <section><h2>Свет</h2>
+      <div class="rows">
+        ${frow("Яркость", `<input type="number" id="f_level" value="${n.level}" min="1" max="100" step="1">`, "%")}
+        ${frow("Оттенок", `<input type="number" id="f_k" value="${n.colour_k ?? ""}" min="1000" max="10000" step="100" placeholder="самый тёплый">`, "K", "Для ламп с оттенком. Пусто — самый тёплый")}
+        ${frow("Погасить через", `<input type="number" id="f_to_s" value="${n.timeout_s}" min="10" max="3600" step="10">`, "с", "После последнего движения")}
+      </div>
+      <label class="check"><input type="checkbox" id="f_en" ${n.enabled ? "checked" : ""}> Подсветка включена</label>
+    </section>
+    <section><h2>Лампы</h2>${lampPicks(n.lamps)}</section>`;
+  loadControls(); syncFx(); openFx();
+}
+
+$("fxSave").onclick = async () => {
+  const B = $("fxBody");
+  const lamps = [...B.querySelectorAll("input[name=lamp]:checked")].map(x => x.value);
+  try {
+    if (fxKind === "alarm") {
+      const alarm = { name:fv("f_name"), mode:segVal("mode"), time:fv("f_time"), sun_offset_min:fv("f_off"), not_before:fv("f_nb"),
+        days:[...B.querySelectorAll(".days .on")].map(x => +x.dataset.d), duration_min:fv("f_dur"), level:fv("f_level"),
+        start_k:fv("f_k0"), end_k:fv("f_k1"), off_after_min:fv("f_tail"), skip_if_bright:fc("f_bright"), enabled:fc("f_en"), lamps };
+      await api("/api/alarm", { action:"save", id:fxId, alarm });
+      toast("Будильник сохранён");
+    } else {
+      const sensors = [...B.querySelectorAll(".sensor")].map(r => ({ control:r.querySelector("[data-f=ctl]").value.trim(), threshold:r.querySelector("[data-f=thr]").value }))
+        .filter(x => x.control);
+      const night = { name:fv("f_name"), sensors, period:segVal("period"), from:fv("f_from"), to:fv("f_to"), level:fv("f_level"),
+        colour_k:fv("f_k"), timeout_s:fv("f_to_s"), enabled:fc("f_en"), lamps };
+      await api("/api/night", { action:"save", id:fxId, night });
+      toast("Подсветка сохранена");
+    }
+    closeFx(); refresh();
+  } catch (e) { toast(e.message, true); }
+};
+$("addAlarm").onclick = () => editAlarm(null);
+$("addNight").onclick = () => editNight(null);
+
+function listHandler(kind) {
+  return async e => {
+    const b = e.target.closest("button, input[type=checkbox]");
+    if (!b) return;
+    const row = b.closest(".lamp"), id = row.dataset.id, act = b.dataset.act;
+    const item = (kind === "alarm" ? S.alarms : S.nights).find(x => x.id === id);
+    const path = kind === "alarm" ? "/api/alarm" : "/api/night";
+    try {
+      if (act === "en" && e.type === "change") {
+        const body = { action:"save", id }; body[kind === "alarm" ? "alarm" : "night"] = Object.assign({}, item, { enabled:b.checked });
+        await api(path, body); toast(b.checked ? "Включено" : "Выключено");
+      } else if (e.type !== "click" || act === "en") return;
+      else if (act === "edit") { if (kind === "alarm") editAlarm(item); else { await loadControls(); editNight(item); } return; }
+      else if (act === "del") { if (!confirm(`Удалить «${item.name}»?`)) return; await api(path, { action:"delete", id }); toast("Удалено"); }
+      else if (act === "test") { await api(path, { action:"test", id, seconds:60 }); toast("Проверка: рассвет за минуту"); }
+      else if (act === "stop") { await api(path, { action:"stop", id }); toast("Будильник остановлен"); }
+      else if (act === "off") { await api(path, { action:"off", id }); toast("Подсветка погашена"); }
+      else return;
+      refresh();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+["click","change"].forEach(t => { $("alarms").addEventListener(t, listHandler("alarm")); $("nights").addEventListener(t, listHandler("night")); });
 
 /* Whole page full screen, as on the wine cellar page. iPhone browsers cannot do this, so the button is hidden there. */
 (function () {
