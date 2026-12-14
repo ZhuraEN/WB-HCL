@@ -787,6 +787,12 @@ class Service:
         log.debug("%s <- %s", topic, value)
         await self.pub(topic, value, retain=False)
 
+    def selection_conflicts(self, lamp_id: str) -> list[str]:
+        """Selected lamps/groups other than lamp_id that reach a lamp lamp_id reaches too.
+        HCL drives each with its own commands, so a group command would override a member's manual mode."""
+        return [o for o, lc in self.cfg["lamps"].items()
+                if o != lamp_id and lc.get("enabled") and self.overlaps(lamp_id, o)]
+
     def is_dali(self, lamp_id: str) -> bool:
         return (self.reg.devices.get(lamp_id) or {}).get("driver") == "wb-mqtt-dali"
 
@@ -1324,6 +1330,9 @@ class Service:
              "learned_min": rt.learned_min, "learned_max": rt.learned_max,
              "phys": self.phys.get(dev_id),
              "paused_by": self.features.blocking_owner(dev_id),
+             "conflicts": self.selection_conflicts(dev_id),
+             "members": [self.reg.title(m) for m in sorted(self.dali_members.get(dev_id, ()))]
+                        if re.search(r"(group|broadcast)", dev_id, re.I) else [],
              "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I)),
              **self.device_kind(dev_id)}
         if info:
@@ -1414,6 +1423,11 @@ class Service:
         if "enabled" in b:
             if b["enabled"] and not self.lamp_info(lamp_id):
                 return {"ok": False, "error": "Устройство не найдено или не умеет менять цветовую температуру"}
+            if b["enabled"] and not lc.get("enabled"):
+                clash = self.selection_conflicts(lamp_id)
+                if clash:
+                    names = ", ".join(f"«{self.reg.title(c)}»" for c in clash)
+                    return {"ok": False, "error": f"Уже выбрано {names}: это те же лампы. Снимите тот выбор, чтобы выбрать это."}
             lc["enabled"] = bool(b["enabled"])
         for k in ("min_k", "max_k"):
             if k in b:

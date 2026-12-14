@@ -169,6 +169,8 @@
   .lgrp:first-child { margin-top:0; }
   .lgrp + .lamp { border-top:0; }
   .lempty { color:var(--muted); padding:12px 0; }
+  .lamp .excl { margin-top:6px; }
+  .lamp .check:has(input:disabled) { opacity:.5; cursor:not-allowed; }
   .fx-list .lamp .ctl { flex-direction:row; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
   .fx-list .lamp .ctl button { height:34px; box-sizing:border-box; }
   .days { display:flex; gap:6px; flex-wrap:wrap; }
@@ -288,7 +290,7 @@
   <div class="card">
     <p class="hint">Показаны все устройства, у которых можно задать цветовую температуру. Если вы сами меняете оттенок лампы,
       она переходит в ручной режим и HCL её не трогает до следующего выключения.
-      Не выбирайте одновременно группу и лампы из неё: команда группе перебьёт ручной режим отдельной лампы.</p>
+      Управлять можно либо группой DALI, либо лампами из неё по отдельности: когда выбрано одно, другое недоступно.</p>
     <div class="ltools" id="ltools">
       <input type="search" id="lq" placeholder="Поиск по названию или id" aria-label="Поиск ламп">
       <div class="seg" id="lproto" role="group" aria-label="Протокол"></div>
@@ -934,16 +936,32 @@ function renderLamps() {
       const until = kind === "alarm" && it.next_wake && it.running ? `: рассвет до ${hm(it.next_wake)}` : "";
       busy = `<div class="note">${what}${own ? until + "." : " на лампах этой группы" + until + "."}${l.selected ? " HCL вернёт оттенок, когда он закончит." : ""}</div>`;
     }
+    // a group and its member lamps are exclusive: the group command would override a member's manual mode
+    const short = t => String(t || "").split(" | ").pop();
+    const nameOf = i => { const x = S.lamps.find(y => y.id === i); return x ? x.title : i; };
+    const clash = l.conflicts || [];
+    const clashNames = list => list.map(i => `«${esc(short(nameOf(i)))}»`).join(", ");
+    const clashGroups = clash.filter(i => (S.lamps.find(y => y.id === i) || {}).kind !== "lamp");
+    const blocked = !l.selected && clash.length > 0;
+    const excl = blocked
+      ? `<div class="muted small excl">Недоступно: ${clashGroups.length
+          ? (clashGroups.length > 1 ? "выбраны группы " : "выбрана группа ") + clashNames(clashGroups) + (l.kind === "lamp" ? ", в которую входит эта лампа" : " с теми же лампами")
+          : (clash.length > 1 ? "выбраны лампы " : "выбрана лампа ") + clashNames(clash) + " из этой группы"}.</div>`
+      : l.selected && clash.length
+        ? `<div class="note">Выбраны и эта ${l.kind === "lamp" ? "лампа" : "группа"}, и ${clashNames(clash)} с теми же лампами: команда группе перебьёт ручной режим отдельной лампы. Снимите один из выборов.</div>`
+        : "";
+    const members = l.kind !== "lamp" && (l.members || []).length
+      ? ` · состав: ${l.members.map(t => esc(short(t))).join(", ")}` : "";
     const power = l.present && !l.power_control ? `<div class="note">Не найден признак включения: ручной режим сбрасывается только кнопкой.</div>` : "";
     return `<div class="lamp" data-id="${id}">
       <div>
         <div class="name"><span>${esc(l.title)}</span>${grp}${state}${mode}</div>
-        <div class="meta"><code>${id}</code>${l.present ? ` · <code>${esc(l.set_control)}</code> · диапазон ${l.hw_min}–${l.hw_max} K${physNote(l)}` : ""}</div>
+        <div class="meta"><code>${id}</code>${l.present ? ` · <code>${esc(l.set_control)}</code> · диапазон ${l.hw_min}–${l.hw_max} K${physNote(l)}` : ""}${members}</div>
         <div class="row">${cur}${tgt}</div>
-        ${busy}${why}${learned}${power}
+        ${busy}${excl}${why}${learned}${power}
       </div>
       <div class="ctl">
-        <label class="check" style="margin:0"><input type="checkbox" data-act="sel" ${l.selected ? "checked" : ""} ${l.present ? "" : "disabled"}> Управлять оттенком</label>
+        <label class="check" style="margin:0"><input type="checkbox" data-act="sel" ${l.selected ? "checked" : ""} ${l.present && !blocked ? "" : "disabled"}> Управлять оттенком</label>
         <div class="lim">
           <input type="number" data-act="min" placeholder="${l.present ? l.hw_min : "мин"}" value="${l.min_k ?? ""}" step="10" ${l.present ? `min="${l.hw_min}" max="${l.hw_max}"` : ""} title="Минимум, K" aria-label="Минимум, K">
           <span class="muted">—</span>
