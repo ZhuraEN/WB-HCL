@@ -258,7 +258,7 @@
       <span><i id="lgHist"></i>Выдано модулем HCL</span>
       <span><i class="d" id="lgPlan"></i>Расчёт по текущим настройкам</span>
       <span><i class="band"></i>Солнце ниже горизонта</span>
-      <span id="lgLuxItem" hidden><i style="border-top-color:var(--s1)"></i>Освещённость на улице, лк (шкала справа)</span>
+      <span id="lgLuxItem" hidden><i style="border-top-color:var(--s1)"></i>Освещённость на улице</span>
     </div>
     <div class="plot" id="plot"><svg id="chart" role="img" aria-label="График цветовой температуры"></svg><div class="tip" id="tip"></div></div>
   </div>
@@ -533,7 +533,7 @@ function drawChart() {
   const W = Math.max(300, Math.round($("plot").clientWidth || 900)), H = W < 600 ? 230 : 290;
   const luxH = S.outdoor && S.outdoor.control ? (S.lux_history || []) : null;   // null: no sensor set
   $("lgLuxItem").hidden = !luxH;
-  const m = { l:46, r:luxH ? 44 : 10, t:14, b:24 };
+  const m = { l:60, r:luxH ? 70 : 10, t:14, b:24 };
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("height", H);
   const alts = S.altitudes || [];
   if (!alts.length) { G = null; svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" style="font-size:14px">Укажите координаты, чтобы построить график</text>`; return; }
@@ -560,7 +560,7 @@ function drawChart() {
   });
   for (let k = kmin; k <= kmax; k += 500) {
     s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(k)}" y2="${Y(k)}" style="stroke:var(--line)" stroke-dasharray="2 5"/>`;
-    s += `<text x="${m.l - 6}" y="${Y(k) + 4}" text-anchor="end">${k}</text>`;
+    s += `<text x="${m.l - 6}" y="${Y(k) + 4}" text-anchor="end">${k} K</text>`;
   }
   const off = S.utc_offset_s || 0, every = W < 600 ? 6 : 3;
   for (let t = Math.ceil((t0 + off) / 3600) * 3600 - off; t <= t1; t += 3600) {
@@ -582,8 +582,8 @@ function drawChart() {
     lux = luxH.filter(h => h[0] >= t0 && h[0] <= t1);
     const top = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...lux.map(h => h[1] + 1)))));
     LY = v => m.t + (1 - Math.log10(Math.max(0, v) + 1) / top) * (H - m.t - m.b);
-    const fmt = d => d >= 3 ? (10 ** (d - 3)) + " тыс" : String(10 ** d);
-    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${d ? fmt(d) : "0"}</text>`;
+    const fmt = d => (d ? String(10 ** d).replace(/\B(?=(\d{3})+$)/g, "\u2009") : "0") + " лк";   // 10 000 лк: thin space between thousands
+    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${fmt(d)}</text>`;
     if (lux.length > 1) {
       let d = "";
       lux.forEach((h, i) => { d += (i && h[0] - lux[i - 1][0] <= 300 ? "L" : "M") + X(h[0]).toFixed(1) + "," + LY(h[1]).toFixed(1); });
