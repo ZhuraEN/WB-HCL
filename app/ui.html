@@ -528,12 +528,16 @@ function hhmm(t) {
 }
 const comma = (v, d) => v.toFixed(d).replace(".", ",").replace("-", "−");
 
+// width of an axis label in the chart's own font (svg text: 11.5px, tabular figures)
+const textW = (() => { const c = document.createElement("canvas").getContext("2d");
+  return t => { c.font = `11.5px ${getComputedStyle(document.body).fontFamily}`; return c.measureText(t).width; }; })();
+
 function drawChart() {
   const svg = $("chart"); if (!S) return;
   const W = Math.max(300, Math.round($("plot").clientWidth || 900)), H = W < 600 ? 230 : 290;
   const luxH = S.outdoor && S.outdoor.control ? (S.lux_history || []) : null;   // null: no sensor set
   $("lgLuxItem").hidden = !luxH;
-  const m = { l:60, r:luxH ? 70 : 10, t:14, b:24 };
+  const m = { l:0, r:0, t:14, b:24 };   // left and right follow the widest axis label
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("height", H);
   const alts = S.altitudes || [];
   if (!alts.length) { G = null; svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" style="font-size:14px">Укажите координаты, чтобы построить график</text>`; return; }
@@ -544,6 +548,13 @@ function drawChart() {
   const planK = alts.map(([t, a]) => Math.max(lo, Math.min(hi, curveK(a, c))));
   const ks = [...planK, ...hist.map(h => h[1])];
   const kmin = Math.floor((Math.min(...ks) - 200) / 500) * 500, kmax = Math.ceil((Math.max(...ks) + 200) / 500) * 500;
+  const kLabels = []; for (let k = kmin; k <= kmax; k += 500) kLabels.push(k + " K");
+  const luxAll = luxH ? luxH.filter(h => h[0] >= t0 && h[0] <= t1) : [];
+  const luxTop = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...luxAll.map(h => h[1] + 1)))));
+  const luxFmt = d => (d ? String(10 ** d).replace(/\B(?=(\d{3})+$)/g, "\u2009") : "0") + " лк";   // 10 000 лк: thin space between thousands
+  const luxLabels = luxH ? Array.from({ length: luxTop + 1 }, (_, d) => luxFmt(d)) : [];
+  m.l = Math.ceil(Math.max(...kLabels.map(textW))) + 8;
+  m.r = luxH ? Math.ceil(Math.max(...luxLabels.map(textW))) + 8 : 10;
   const X = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r);
   const Y = k => m.t + (kmax - k) / (kmax - kmin) * (H - m.t - m.b);
   const stops = (a) => [0, .25, .5, .75, 1].map(p => `<stop offset="${p}" stop-color="${kLine(kmax - p * (kmax - kmin))}" stop-opacity="${a === undefined ? 1 : a * (1 - p * .9)}"/>`).join("");
@@ -579,11 +590,10 @@ function drawChart() {
   // outdoor light: own log scale on the right, 1 lx … the next power of ten above the brightest reading
   let LY = null, lux = [];
   if (luxH) {
-    lux = luxH.filter(h => h[0] >= t0 && h[0] <= t1);
-    const top = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...lux.map(h => h[1] + 1)))));
+    lux = luxAll;
+    const top = luxTop;
     LY = v => m.t + (1 - Math.log10(Math.max(0, v) + 1) / top) * (H - m.t - m.b);
-    const fmt = d => (d ? String(10 ** d).replace(/\B(?=(\d{3})+$)/g, "\u2009") : "0") + " лк";   // 10 000 лк: thin space between thousands
-    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${fmt(d)}</text>`;
+    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${luxLabels[d]}</text>`;
     if (lux.length > 1) {
       let d = "";
       lux.forEach((h, i) => { d += (i && h[0] - lux[i - 1][0] <= 300 ? "L" : "M") + X(h[0]).toFixed(1) + "," + LY(h[1]).toFixed(1); });
