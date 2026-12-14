@@ -1302,6 +1302,19 @@ class Service:
             "owners": {k: o.owner for k, o in self.features.owned.items()},
         }
 
+    def device_kind(self, dev_id: str) -> dict:
+        """What the web UI filters and groups lamps by: protocol, DALI bus, lamp / group / broadcast."""
+        driver = str((self.reg.devices.get(dev_id) or {}).get("driver") or "")
+        if driver == "wb-mqtt-dali" or dev_id.startswith("wb-dali"):
+            proto = "dali"
+        elif "zigbee" in driver.lower() or dev_id.startswith(("zb_", "zigbee")):
+            proto = "zigbee"
+        else:
+            proto = "other"
+        bus = re.search(r"_bus_(\d+)", dev_id)
+        kind = "broadcast" if dev_id.endswith("_broadcast") else "group" if re.search(r"_group_\d+$", dev_id) else "lamp"
+        return {"proto": proto, "driver": driver or None, "bus": int(bus.group(1)) if bus else None, "kind": kind}
+
     def lamp_view(self, dev_id: str, info: dict | None) -> dict:
         lc = self.cfg["lamps"].get(dev_id, {})
         rt = self.rt_of(dev_id)
@@ -1311,7 +1324,8 @@ class Service:
              "learned_min": rt.learned_min, "learned_max": rt.learned_max,
              "phys": self.phys.get(dev_id),
              "paused_by": self.features.blocking_owner(dev_id),
-             "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I))}
+             "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I)),
+             **self.device_kind(dev_id)}
         if info:
             values = self.reg.devices[dev_id]["values"]
             on = None

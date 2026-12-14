@@ -157,6 +157,18 @@
   .tag.auto { color:var(--ok); } .tag.manual { color:var(--warn); } .tag.lit { color:var(--text); }
   .note { color:var(--warn); font-size:13px; margin-top:6px; }
   .tag.run { color:var(--accent); }
+  /* lamp list toolbar: search, filters, grouping, sort */
+  .ltools { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin:4px 0 10px; }
+  .ltools input[type=search] { background:var(--bg); color:var(--text); border:1px solid var(--ghost-border); border-radius:8px; padding:0 10px; height:34px; box-sizing:border-box; font:inherit; min-width:200px; flex:1 1 200px; }
+  :root[data-glass] .ltools input[type=search] { background:rgba(0,0,0,.35); }
+  .ltools select { height:34px; box-sizing:border-box; padding:0 8px; }
+  .ltools .lsel { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:13px; }
+  .ltools .seg button { padding:0 12px; font-size:13px; }
+  .ltools .seg button .n { opacity:.7; margin-left:5px; font-size:12px; }
+  .lgrp { display:flex; align-items:baseline; gap:8px; margin:14px 0 0; padding:6px 0; border-bottom:1px solid var(--line); font-weight:500; font-size:14px; color:var(--muted); text-transform:none; }
+  .lgrp:first-child { margin-top:0; }
+  .lgrp + .lamp { border-top:0; }
+  .lempty { color:var(--muted); padding:12px 0; }
   .fx-list .lamp .ctl { flex-direction:row; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
   .fx-list .lamp .ctl button { height:34px; box-sizing:border-box; }
   .days { display:flex; gap:6px; flex-wrap:wrap; }
@@ -277,6 +289,18 @@
     <p class="hint">Показаны все устройства, у которых можно задать цветовую температуру. Если вы сами меняете оттенок лампы,
       она переходит в ручной режим и HCL её не трогает до следующего выключения.
       Не выбирайте одновременно группу и лампы из неё: команда группе перебьёт ручной режим отдельной лампы.</p>
+    <div class="ltools" id="ltools">
+      <input type="search" id="lq" placeholder="Поиск по названию или id" aria-label="Поиск ламп">
+      <div class="seg" id="lproto" role="group" aria-label="Протокол"></div>
+      <div class="seg" id="lkind" role="group" aria-label="Тип"></div>
+      <div class="seg" id="lstate" role="group" aria-label="Состояние"></div>
+      <label class="lsel">Группировать <select id="lgroup">
+        <option value="none">нет</option><option value="room">по комнате</option><option value="proto">по протоколу</option><option value="bus">по шине DALI</option><option value="hcl">под HCL / нет</option>
+      </select></label>
+      <label class="lsel">Сортировать <select id="lsort">
+        <option value="title">по названию</option><option value="hcl">сначала под HCL</option><option value="on">сначала горящие</option><option value="k">по оттенку</option>
+      </select></label>
+    </div>
     <div id="lamps"></div>
   </div>
 
@@ -813,11 +837,79 @@ function renderTiles() {
   $("linktext").textContent = S.mqtt ? "На связи" : "Нет MQTT";
 }
 
+/* ---- lamp list: filters, grouping, sort (remembered in this browser) ---- */
+const LV_KEY = "wb-hcl-lampview";
+let LV = (() => { try { return JSON.parse(localStorage.getItem(LV_KEY) || "{}"); } catch (e) { return {}; } })();
+LV = Object.assign({ q:"", proto:"all", kind:"all", state:"all", group:"none", sort:"title" }, LV);
+const saveLV = () => { try { localStorage.setItem(LV_KEY, JSON.stringify(LV)); } catch (e) {} };
+const PROTO = { dali:"DALI", zigbee:"Zigbee", other:"Другие" };
+const lampRoom = l => { const p = String(l.title || "").split(" | "); return p.length > 1 ? p[0] : (l.kind !== "lamp" ? "Группы и шины DALI" : "Без комнаты"); };
+function lampFilters(l, skip) {
+  const q = LV.q.trim().toLowerCase();
+  if (q && !(String(l.title).toLowerCase().includes(q) || l.id.toLowerCase().includes(q))) return false;
+  if (skip !== "proto" && LV.proto !== "all" && l.proto !== LV.proto) return false;
+  if (skip !== "kind" && LV.kind !== "all" && (LV.kind === "lamp" ? l.kind !== "lamp" : l.kind === "lamp")) return false;
+  if (skip !== "state") {
+    if (LV.state === "hcl" && !l.selected) return false;
+    if (LV.state === "on" && l.on !== true) return false;
+    if (LV.state === "manual" && !l.manual) return false;
+  }
+  return true;
+}
+function segHTML(el, key, opts) {
+  // each choice shows how many lamps it would leave, counting the other filters
+  const html = opts.filter(o => o[0] === "all" || o[2] > 0 || LV[key] === o[0])
+    .map(([v, t, n]) => `<button type="button" data-v="${v}" class="${LV[key] === v ? "on" : ""}">${t}<span class="n">${n}</span></button>`).join("");
+  setHTML(el, html);
+}
+function renderLampTools() {
+  const cnt = (skip, f) => S.lamps.filter(l => lampFilters(l, skip) && f(l)).length;
+  segHTML($("lproto"), "proto", [["all", "Все", cnt("proto", () => true)], ...Object.entries(PROTO).map(([k, t]) => [k, t, cnt("proto", l => l.proto === k)])]);
+  segHTML($("lkind"), "kind", [["all", "Все", cnt("kind", () => true)], ["lamp", "Лампы", cnt("kind", l => l.kind === "lamp")], ["group", "Группы", cnt("kind", l => l.kind !== "lamp")]]);
+  segHTML($("lstate"), "state", [["all", "Все", cnt("state", () => true)], ["hcl", "Под HCL", cnt("state", l => l.selected)], ["on", "Горят", cnt("state", l => l.on === true)], ["manual", "Вручную", cnt("state", l => l.manual)]]);
+  if (document.activeElement !== $("lq")) $("lq").value = LV.q;
+  $("lgroup").value = LV.group; $("lsort").value = LV.sort;
+  $("lgroup").querySelector('[value=bus]').hidden = !S.lamps.some(l => l.proto === "dali");
+}
+function lampListHTML(lampHTML) {
+  const coll = new Intl.Collator("ru", { numeric:true });
+  const list = S.lamps.filter(l => lampFilters(l));
+  const by = {
+    title: (a, b) => coll.compare(a.title, b.title),
+    hcl: (a, b) => (b.selected - a.selected) || coll.compare(a.title, b.title),
+    on: (a, b) => ((b.on === true) - (a.on === true)) || coll.compare(a.title, b.title),
+    k: (a, b) => ((a.current_k || 1e9) - (b.current_k || 1e9)) || coll.compare(a.title, b.title),
+  }[LV.sort] || ((a, b) => coll.compare(a.title, b.title));
+  list.sort(by);
+  if (!list.length) return `<div class="lempty">Под выбранные условия ламп нет. <button type="button" data-act="lreset">Сбросить фильтры</button></div>`;
+  const keyOf = {
+    room: l => lampRoom(l),
+    proto: l => PROTO[l.proto] || "Другие",
+    bus: l => l.proto === "dali" && l.bus != null ? `DALI · шина ${l.bus}` : (PROTO[l.proto] || "Другие"),
+    hcl: l => l.selected ? "Под управлением HCL" : "Не под HCL",
+  }[LV.group];
+  if (!keyOf) return list.map(lampHTML).join("");
+  const groups = new Map();
+  for (const l of list) { const k = keyOf(l); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(l); }
+  const names = [...groups.keys()];
+  if (LV.group !== "hcl") names.sort((a, b) => coll.compare(a, b));
+  return names.map(n => `<div class="lgrp">${esc(n)}<span class="muted small">${groups.get(n).length}</span></div>` + groups.get(n).map(lampHTML).join("")).join("");
+}
+["lproto", "lkind", "lstate"].forEach(id => $(id).addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]"); if (!b) return;
+  LV[{ lproto:"proto", lkind:"kind", lstate:"state" }[id]] = b.dataset.v; saveLV(); renderLamps();
+}));
+$("lq").addEventListener("input", e => { LV.q = e.target.value; saveLV(); renderLamps(); });
+$("lgroup").addEventListener("change", e => { LV.group = e.target.value; saveLV(); renderLamps(); });
+$("lsort").addEventListener("change", e => { LV.sort = e.target.value; saveLV(); renderLamps(); });
+
 function renderLamps() {
   const box = $("lamps");
   if (box.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") return;
+  $("ltools").hidden = !S.lamps.length;
   if (!S.lamps.length) { setHTML(box, `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`); return; }
-  setHTML(box, S.lamps.map(l => {
+  renderLampTools();
+  const lampHTML = l => {
     const id = esc(l.id);
     let state = "";
     if (!l.present) state = `<span class="tag">нет в MQTT</span>`;
@@ -863,7 +955,8 @@ function renderLamps() {
         </div>
       </div>
     </div>`;
-  }).join(""));
+  };
+  setHTML(box, lampListHTML(lampHTML));
 }
 
 function renderAstro() {
@@ -923,6 +1016,7 @@ $("pubsun").onchange = async e => {
 };
 $("lamps").addEventListener("click", async e => {
   const el = e.target.closest("button[data-act]"); if (!el) return;
+  if (el.dataset.act === "lreset") { Object.assign(LV, { q:"", proto:"all", kind:"all", state:"all" }); saveLV(); renderLamps(); return; }
   const row = el.closest(".lamp"), id = row.dataset.id, act = el.dataset.act;
   try {
     if (act === "lim") {
