@@ -57,7 +57,9 @@
     border-color:rgba(255,255,255,.09); border-top-color:rgba(255,255,255,.2);
     box-shadow:var(--shadow), inset 0 1px 0 rgba(255,255,255,.06), inset 0 -1px 0 rgba(0,0,0,.28);
   }
-  :root[data-glass] .card, :root[data-glass] .ov-body section { position:relative; }
+  /* own compositing layer for each glass card: the blur under it is redrawn with the card,
+     so a card no longer shows up as a dark hole for a moment while the page updates */
+  :root[data-glass] .card, :root[data-glass] .ov-body section { position:relative; transform:translateZ(0); }
   :root[data-glass] .card::after, :root[data-glass] .ov-body section::after {
     content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit; pointer-events:none;
     background:linear-gradient(118deg, rgba(255,255,255,.04), rgba(255,255,255,0) 170px);
@@ -404,6 +406,9 @@ async function api(path, body) {
   if (body !== undefined && !j.ok) throw new Error(j.error || "Ошибка");
   return j;
 }
+// Replace a block's HTML only when it really changed: rebuilding unchanged lists every 5 s
+// makes the browser recompute the glass blur under every card, and it sometimes lags behind.
+function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 // Physical range from wb-mqtt-dali: shown when the lamp's configured range is narrower.
 const physNote = l => {
@@ -811,8 +816,8 @@ function renderTiles() {
 function renderLamps() {
   const box = $("lamps");
   if (box.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") return;
-  if (!S.lamps.length) { box.innerHTML = `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`; return; }
-  box.innerHTML = S.lamps.map(l => {
+  if (!S.lamps.length) { setHTML(box, `<div class="muted">Ламп с регулируемой цветовой температурой не найдено.</div>`); return; }
+  setHTML(box, S.lamps.map(l => {
     const id = esc(l.id);
     let state = "";
     if (!l.present) state = `<span class="tag">нет в MQTT</span>`;
@@ -845,7 +850,7 @@ function renderLamps() {
         </div>
       </div>
     </div>`;
-  }).join("");
+  }).join(""));
 }
 
 function renderAstro() {
@@ -856,7 +861,7 @@ function renderAstro() {
     ["Высота солнца","sunAltitude","°"],["Азимут солнца","sunAzimuth","°"],["Восход луны","moonrise"],["Заход луны","moonset"],
     ["Фаза луны","moonPhase",""],["Освещённость луны","moonIllumination"," %"],
     ["Высота луны","moonAltitude","°"],["Азимут луны","moonAzimuth","°"],["Расстояние до луны","moonDistance"," км"],["Время суток","dayPeriod",""]];
-  $("astro").innerHTML = rows.map(([a, k, suf]) => `<div><span>${a}</span><b>${s[k] !== undefined ? esc(k === "dayPeriod" ? cap(s[k]) : s[k]) + (suf || "") : "–"}</b></div>`).join("");
+  setHTML($("astro"), rows.map(([a, k, suf]) => `<div><span>${a}</span><b>${s[k] !== undefined ? esc(k === "dayPeriod" ? cap(s[k]) : s[k]) + (suf || "") : "–"}</b></div>`).join(""));
 }
 
 function fillForms(force) {
@@ -959,8 +964,8 @@ function daysText(d) {
 
 function renderAlarms() {
   const box = $("alarms");
-  if (!S.alarms.length) { box.innerHTML = `<div class="muted">Будильников пока нет.</div>`; return; }
-  box.innerHTML = S.alarms.map(a => {
+  if (!S.alarms.length) { setHTML(box, `<div class="muted">Будильников пока нет.</div>`); return; }
+  setHTML(box, S.alarms.map(a => {
     const when = a.mode === "sun"
       ? `по восходу солнца${a.sun_offset_min ? (a.sun_offset_min > 0 ? " + " : " − ") + Math.abs(a.sun_offset_min) + " мин" : ""}${a.not_before ? ", не раньше " + a.not_before : ""}`
       : `в ${a.time}`;
@@ -982,14 +987,14 @@ function renderAlarms() {
         <button type="button" data-act="del">Удалить</button>
       </div>
     </div>`;
-  }).join("");
+  }).join(""));
 }
 
 function renderNights() {
   const box = $("nights");
-  if (!S.nights.length) { box.innerHTML = `<div class="muted">Подсветок пока нет.</div>`; return; }
+  if (!S.nights.length) { setHTML(box, `<div class="muted">Подсветок пока нет.</div>`); return; }
   const per = n => n.period === "time" ? `с ${n.from} до ${n.to}` : n.period === "always" ? "всегда" : "когда темно";
-  box.innerHTML = S.nights.map(n => {
+  setHTML(box, S.nights.map(n => {
     const state = n.lit.length ? `<span class="tag run">горит</span>` : n.motion ? `<span class="tag lit">движение</span>` : "";
     return `<div class="lamp" data-id="${esc(n.id)}">
       <div>
@@ -1006,7 +1011,7 @@ function renderNights() {
         <button type="button" data-act="del">Удалить</button>
       </div>
     </div>`;
-  }).join("");
+  }).join(""));
 }
 
 let luxDirty = false;
