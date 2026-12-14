@@ -395,6 +395,7 @@ class Service:
         self.hcl_ctl_titles: dict[str, str] = {}
         self.history: list = []       # [(epoch_s, K)] of what HCL computed, last 24 h, for the UI chart
         self.history_saved_at = 0.0
+        self.lux_history: list = []   # [(epoch_s, lx)] from the outdoor sensor, last 24 h, if one is set
         self.OWN = OWN_DEVICES
         self.features = features.Features(self)
         self.load_state()
@@ -406,9 +407,12 @@ class Service:
         try:
             data = json.loads(HISTORY_PATH.read_text())
             now = time.time()
-            self.history = [(float(t), int(k)) for t, k in data if now - float(t) <= 86400]
-        except (OSError, ValueError, TypeError):
-            self.history = []
+            if isinstance(data, list):          # up to 1.3.0: the colour list only
+                data = {"k": data}
+            self.history = [(float(t), int(k)) for t, k in data.get("k", []) if now - float(t) <= 86400]
+            self.lux_history = [(float(t), float(v)) for t, v in data.get("lux", []) if now - float(t) <= 86400]
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.history, self.lux_history = [], []
 
     def save_history_later(self) -> None:
         now = time.monotonic()
@@ -416,7 +420,7 @@ class Service:
             return
         self.history_saved_at = now
         try:
-            atomic_write(HISTORY_PATH, json.dumps(self.history))
+            atomic_write(HISTORY_PATH, json.dumps({"k": self.history, "lux": self.lux_history}))
         except OSError:
             pass
 
@@ -778,12 +782,22 @@ class Service:
                 rt.pending = False
                 await self.send_lamp(lamp_id, force=True)
 
+    def record_lux(self, now: float) -> None:
+        if not self.features.outdoor().get("control"):
+            self.lux_history = []
+            return
+        lux = self.features.outdoor_lux()
+        if lux is not None:
+            self.lux_history.append((now, round(lux, 1)))
+        self.lux_history = [h for h in self.lux_history if now - h[0] <= 86400]
+
     async def hcl_tick(self, force: bool = False) -> None:
         self.target_k = self.compute_target() if self.located() else None
         if self.target_k is not None:
             now = time.time()
             self.history.append((now, int(self.target_k)))
             self.history = [h for h in self.history if now - h[0] <= 86400]
+            self.record_lux(now)
             self.save_history_later()
             await self.pub(f"/devices/{HCL_DEV}/controls/colour_temperature", str(int(self.target_k)))
             if self.sun:
@@ -1166,6 +1180,7 @@ class Service:
             "now": time.time(),
             "utc_offset_s": datetime.now(self.tz()).utcoffset().total_seconds(),
             "history": self.history,
+            "lux_history": self.lux_history if self.features.outdoor().get("control") else [],
             "lamps": lamps,
             "lights": self.features.lights_view(),
             "alarms": [self.features.alarm_view(a) for a in self.features.alarms()],
@@ -1396,7 +1411,10 @@ class Service:
     async def api_outdoor(self, b: dict) -> dict:
         o = self.features.outdoor()
         ctl = str(b.get("control") or "").strip()
-        o["control"] = ctl if "/" in ctl else None
+        ctl = ctl if "/" in ctl else None
+        if ctl != o.get("control"):
+            self.lux_history = []
+        o["control"] = ctl
         for k, lo, hi in (("dark_lux", 0, 100000), ("bright_lux", 0, 200000)):
             v = features.num(b.get(k))
             if v is not None:

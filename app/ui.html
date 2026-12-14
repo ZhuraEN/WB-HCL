@@ -258,6 +258,7 @@
       <span><i id="lgHist"></i>Выдано модулем HCL</span>
       <span><i class="d" id="lgPlan"></i>Расчёт по текущим настройкам</span>
       <span><i class="band"></i>Солнце ниже горизонта</span>
+      <span id="lgLuxItem" hidden><i style="border-top-color:var(--s1)"></i>Освещённость на улице, лк (шкала справа)</span>
     </div>
     <div class="plot" id="plot"><svg id="chart" role="img" aria-label="График цветовой температуры"></svg><div class="tip" id="tip"></div></div>
   </div>
@@ -530,7 +531,9 @@ const comma = (v, d) => v.toFixed(d).replace(".", ",").replace("-", "−");
 function drawChart() {
   const svg = $("chart"); if (!S) return;
   const W = Math.max(300, Math.round($("plot").clientWidth || 900)), H = W < 600 ? 230 : 290;
-  const m = { l:46, r:10, t:14, b:24 };
+  const luxH = S.outdoor && S.outdoor.control ? (S.lux_history || []) : null;   // null: no sensor set
+  $("lgLuxItem").hidden = !luxH;
+  const m = { l:46, r:luxH ? 44 : 10, t:14, b:24 };
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("height", H);
   const alts = S.altitudes || [];
   if (!alts.length) { G = null; svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" style="font-size:14px">Укажите координаты, чтобы построить график</text>`; return; }
@@ -573,6 +576,20 @@ function drawChart() {
     s += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="5" opacity="${css("--glowop") || .45}" filter="url(#glow)"/>`;
     s += `<path d="${d}" fill="none" stroke="url(#kgrad)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   }
+  // outdoor light: own log scale on the right, 1 lx … the next power of ten above the brightest reading
+  let LY = null, lux = [];
+  if (luxH) {
+    lux = luxH.filter(h => h[0] >= t0 && h[0] <= t1);
+    const top = Math.max(1, Math.ceil(Math.log10(Math.max(10, ...lux.map(h => h[1] + 1)))));
+    LY = v => m.t + (1 - Math.log10(Math.max(0, v) + 1) / top) * (H - m.t - m.b);
+    const fmt = d => d >= 3 ? (10 ** (d - 3)) + " тыс" : String(10 ** d);
+    for (let d = 0; d <= top; d++) s += `<text x="${W - m.r + 6}" y="${LY(10 ** d - 1) + 4}" style="fill:var(--s1)">${d ? fmt(d) : "0"}</text>`;
+    if (lux.length > 1) {
+      let d = "";
+      lux.forEach((h, i) => { d += (i && h[0] - lux[i - 1][0] <= 300 ? "L" : "M") + X(h[0]).toFixed(1) + "," + LY(h[1]).toFixed(1); });
+      s += `<path d="${d}" fill="none" style="stroke:var(--s1)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>`;
+    }
+  }
   const now = S.now, nk = S.target_k;
   s += `<line x1="${X(now)}" x2="${X(now)}" y1="${m.t}" y2="${H - m.b}" style="stroke:var(--muted)" stroke-dasharray="2 4" opacity=".7"/>`;
   s += `<text x="${X(now) + 5}" y="${m.t + 10}">сейчас</text>`;
@@ -581,10 +598,11 @@ function drawChart() {
   s += `<line id="hvLine" y1="${m.t}" y2="${H - m.b}" style="stroke:var(--muted)" opacity=".5" visibility="hidden"/>
         <circle id="hvHist" r="5" fill="#fff" stroke-width="3" visibility="hidden"/>
         <circle id="hvPlan" r="5" fill="#fff" stroke-width="3" visibility="hidden"/>
+        <circle id="hvLux" r="4" fill="#fff" stroke-width="3" style="stroke:var(--s1)" visibility="hidden"/>
         <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" style="cursor:crosshair"/>`;
   svg.innerHTML = s;
   $("lgHist").style.borderTopColor = kLine(3500); $("lgPlan").style.borderTopColor = kLine(5000);
-  G = { alts, planK, hist, X, Y, t0, t1, W, H, m };
+  G = { alts, planK, hist, lux, LY, X, Y, t0, t1, W, H, m };
   if (hoverT !== null) showHover(hoverT); else hideHover();
 }
 
@@ -599,17 +617,22 @@ function showHover(t) {
   let hk = null, best = 301;   // what HCL actually sent at that moment (past only), within 5 minutes
   for (const h of G.hist) { const d = Math.abs(h[0] - t); if (d < best) { best = d; hk = h[1]; } }
   if (best > 300) hk = null;
+  let lx = null, lbest = 301;
+  if (G.LY) for (const h of G.lux) { const d = Math.abs(h[0] - t); if (d < lbest) { lbest = d; lx = h[1]; } }
+  if (lbest > 300) lx = null;
   const set = (id, a) => { const el = $(id); for (const key in a) el.setAttribute(key, a[key]); return el; };
   const cx = G.X(t);
   set("hvLine", { x1: cx, x2: cx, visibility: "visible" });
   set("hvPlan", { cx, cy: G.Y(k), stroke: kLine(k), visibility: "visible" });
   set("hvHist", hk ? { cx, cy: G.Y(hk), stroke: kLine(hk), visibility: "visible" } : { visibility: "hidden" });
+  set("hvLux", lx !== null ? { cx, cy: G.LY(lx), visibility: "visible" } : { visibility: "hidden" });
   const row = (col, name, val) => `<div><i style="background:${col}"></i>${name}: <span>${val}</span></div>`;
   const tip = $("tip");
   tip.innerHTML = `<div class="t">${hhmm(t)}</div>` +
     (hk ? row(kLine(hk), "Выдано HCL", hk + " K") : "") +
     row(kLine(k), "Расчёт", Math.round(k / 10) * 10 + " K") +
-    row(css("--muted"), "Солнце", comma(alt, 1) + "°");
+    row(css("--muted"), "Солнце", comma(alt, 1) + "°") +
+    (lx !== null ? row(css("--s1"), "На улице", (lx >= 100 ? Math.round(lx) : comma(lx, 1)) + " лк") : "");
   tip.style.display = "block";
   const box = $("chart").getBoundingClientRect(), sc = box.width / G.W, w = tip.offsetWidth;
   let left = cx * sc + 12; if (left + w > box.width) left = Math.max(0, cx * sc - w - 12);
@@ -618,7 +641,7 @@ function showHover(t) {
 }
 function hideHover() {
   $("tip").style.display = "none";
-  ["hvLine", "hvPlan", "hvHist"].forEach(id => { const el = $(id); if (el) el.setAttribute("visibility", "hidden"); });
+  ["hvLine", "hvPlan", "hvHist", "hvLux"].forEach(id => { const el = $(id); if (el) el.setAttribute("visibility", "hidden"); });
 }
 (function bindHover() {
   const svg = $("chart");
