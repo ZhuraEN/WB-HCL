@@ -109,14 +109,15 @@
   /* label at the top, value at the bottom: a label that wraps does not move the others or the value */
   .tile { padding-left:10px; padding-right:10px; min-width:0; justify-content:space-between; }
   .tile .label { color:var(--muted); font-size:13px; max-width:100%; line-height:1.35; }
-  .tile .value { font-size:34px; font-weight:500; line-height:1.2; height:41px; font-variant-numeric:tabular-nums; display:flex; align-items:center; justify-content:center; gap:12px; white-space:nowrap; }
-  .tile .value small { font-size:18px; font-weight:400; color:var(--muted); }
+  /* One size for every value, numbers and words alike (--tv, fitted by fitTileValues so the widest one fits). */
+  .tile .value { font-size:var(--tv, 30px); font-weight:500; line-height:1.2; height:calc(var(--tv, 30px) * 1.2); font-variant-numeric:tabular-nums;
+    display:flex; align-items:center; justify-content:center; gap:.33em; white-space:nowrap; letter-spacing:-.005em; }
+  .tile .value small { font-size:.55em; font-weight:400; color:var(--muted); }
   /* sun altitude: the number itself is centred, the sign and the degree hang outside it */
   .tile .num { position:relative; }
   .tile .num .sgn { position:absolute; right:100%; margin-right:2px; display:inline-block; transform:scaleX(.6); transform-origin:right center; }
   .tile .num small { position:absolute; left:100%; }
-  .tile .value.word { font-size:min(24px,4.9vw); line-height:41px; }
-  .ksw { width:22px; height:22px; border-radius:50%; flex:none; background:var(--k,#888); box-shadow:0 0 14px 3px var(--kg,transparent); border:1px solid var(--line); }
+  .ksw { width:.62em; height:.62em; border-radius:50%; flex:none; background:var(--k,#888); box-shadow:0 0 14px 3px var(--kg,transparent); border:1px solid var(--line); }
 
   /* chart */
   .chart .head { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; }
@@ -261,7 +262,7 @@
   #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:50; display:none; background:var(--panel); color:var(--text);
            border:1px solid var(--ok); border-radius:8px; padding:9px 16px; box-shadow:var(--shadow); font-size:14px; }
   #toast.bad { border-color:var(--bad); }
-  @media (max-width:640px) { header { padding:12px 16px; } header h1 { font-size:21px; } main { padding:16px 16px 40px; } .tile .value { font-size:28px; }
+  @media (max-width:640px) { header { padding:12px 16px; } header h1 { font-size:21px; } main { padding:16px 16px 40px; } 
     .ov-head, .ov-body, .ov-foot { padding-left:16px; padding-right:16px; } }
 </style>
 </head>
@@ -839,7 +840,23 @@ function fitTileLabels() {
     if (el.scrollWidth > el.clientWidth) { el.style.fontSize = ""; el.style.whiteSpace = "normal"; }   // still too long: wrap at full size
   });
 }
-window.addEventListener("resize", fitTileLabels);
+// The largest common value size (30px down to 18px) at which every tile's value fits its tile.
+// The sun altitude's sign and degree hang outside its number, so the measure is the union of all parts.
+function fitTileValues() {
+  const box = document.querySelector(".tiles"); if (!box) return;
+  const vals = [...box.querySelectorAll(".tile:not([hidden]) .value")];
+  const wide = el => { let l = Infinity, r = -Infinity;
+    for (const n of [el, ...el.querySelectorAll("*")]) { const b = n.getBoundingClientRect(); if (b.width) { l = Math.min(l, b.left); r = Math.max(r, b.right); } }
+    const inner = [...el.childNodes].reduce((w, n) => { const rg = document.createRange(); rg.selectNodeContents(n); const b = rg.getBoundingClientRect(); return b.width ? Math.max(w, b.right) : w; }, -Infinity);
+    return Math.max(r, inner) - l; };
+  const room = el => { const t = el.parentElement, cs = getComputedStyle(t); return t.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); };
+  box.style.setProperty("--tv", "30px");
+  let size = 30;
+  for (const el of vals) { const need = el.scrollWidth > el.clientWidth ? el.scrollWidth : wide(el), have = room(el);
+    if (need > have) size = Math.min(size, Math.floor(30 * have / need)); }
+  box.style.setProperty("--tv", Math.max(18, size) + "px");
+}
+window.addEventListener("resize", () => { fitTileLabels(); fitTileValues(); });
 
 function renderTiles() {
   const k = S.target_k, sun = S.sun || {};
@@ -858,6 +875,9 @@ function renderTiles() {
   $("rise").textContent = sun.sunrise ? `${sun.sunrise} / ${sun.sunset || "–"}` : "–";
   const lamps = S.lamps.filter(l => l.selected), man = lamps.filter(l => l.manual).length;
   $("nlamps").textContent = lamps.length ? lamps.length + (man ? ` · вручную ${man}` : "") : "нет";
+  // refit only when the wording of a value changes (numbers tween within the same width)
+  const sig = [$("period").textContent, $("rise").textContent, $("nlamps").textContent, $("luxTile").hidden, (o.lux ?? 0) >= 1000].join("|");
+  if (sig !== fitTileValues.sig) { fitTileValues.sig = sig; fitTileValues(); }
   $("nocoords").hidden = !!S.located;
   $("linkdot").className = "dot " + (S.mqtt ? "ok" : "bad");
   $("linktext").textContent = S.mqtt ? "На связи" : "Нет MQTT";
