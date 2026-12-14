@@ -154,9 +154,14 @@ def get_position(date, lat: float, lng: float) -> dict:
     c = sun_coords(to_days_tt(d))
     H = sidereal_time(d, lw) - c["ra"]
     h = altitude(H, phi, c["dec"])
+    # Refraction lifts only what is above the horizon. SunCalc applies its 0.48° horizon value at
+    # any depth (-8.5° became -8.0°), which disagrees with the twilight times computed geometrically
+    # (dawn = -6°). Below the horizon it fades out over the first degree, so the altitude stays
+    # continuous and deep twilight is geometric, as in NOAA's solar calculator.
+    fade = 1.0 if h >= 0 else max(0.0, 1.0 + (h / rad))
     return {
         "azimuth": azimuth(H, phi, c["dec"]),
-        "altitude": (h + astro_refraction(h)) / rad,
+        "altitude": (h + astro_refraction(h) * fade) / rad,
     }
 
 
