@@ -371,6 +371,7 @@ class LampRT:
         self.manual_at: float | None = None
         self.learned_min: float | None = None
         self.learned_max: float | None = None
+        self.suspect: tuple[str, float] | None = None   # ("min"/"max", K): a limit seen once, not yet confirmed
         self.readback_k: float | None = None
 
 
@@ -728,6 +729,12 @@ class Service:
     def lamp_limits(self, lamp_id: str, info: dict) -> tuple[float, float]:
         lc = self.cfg["lamps"].get(lamp_id, {})
         rt = self.rt_of(lamp_id)
+        if (rt.learned_min or rt.learned_max) and self.is_dali(lamp_id):
+            # learned by older versions from late DALI answers: not real limits
+            log.info("%s: forgetting learned limits %s–%s K (DALI reports its own range)",
+                     self.reg.title(lamp_id), rt.learned_min, rt.learned_max)
+            rt.learned_min = rt.learned_max = None
+            self.save_state()
         lo = max(info["hw_min"], lc.get("min_k") or info["hw_min"], rt.learned_min or 0)
         hi = min(info["hw_max"], lc.get("max_k") or info["hw_max"], rt.learned_max or 1e9)
         if lo > hi:
@@ -772,11 +779,16 @@ class Service:
         value = str(int(round(1e6 / k))) if info["scale"] == "mired" else str(int(round(k)))
         topic = f"/devices/{lamp_id}/controls/{info['set_control']}/on"
         self.echo.setdefault(topic, []).append((value, now))
+        if rt.suspect and rt.readback_k is not None and close_enough(rt.readback_k, rt.last_sent_k or 0):
+            rt.suspect = None          # the lamp did reach our last value: that was only a late answer
         rt.last_sent_k = float(int(round(k)))
         rt.last_sent_at = now
         rt.grace_until = now + float(self.hcl["grace_s"])
         log.debug("%s <- %s", topic, value)
         await self.pub(topic, value, retain=False)
+
+    def is_dali(self, lamp_id: str) -> bool:
+        return (self.reg.devices.get(lamp_id) or {}).get("driver") == "wb-mqtt-dali"
 
     def overlaps(self, a: str, b: str) -> bool:
         """Do commands to a and b reach a common lamp (a DALI group and its member, two groups…)?"""
@@ -978,15 +990,23 @@ class Service:
         if close_enough(k, expected):
             return
         if now < rt.grace_until:
-            # The lamp's answer to our own command: if it differs, the lamp cannot do that
-            # value (physical limits narrower than its MQTT meta). Remember the limit.
-            if ctl == (info["read_control"] or info["set_control"]):
-                if k > expected:
-                    rt.learned_min = round(k)
+            # The lamp's answer to our own command. If it differs, the lamp may be unable to do
+            # that value (physical limits narrower than its MQTT meta) — or the answer is simply
+            # late: a DALI lamp is still fading, a group reports a member polled before the
+            # command. So DALI lamps never learn (the driver tells their physical range), and
+            # other lamps learn a limit only when two answers in a row stop at the same value.
+            if ctl == (info["read_control"] or info["set_control"]) and not self.is_dali(lamp_id):
+                side = "min" if k > expected else "max"
+                if rt.suspect and rt.suspect[0] == side and close_enough(k, rt.suspect[1]):
+                    if side == "min":
+                        rt.learned_min = round(k)
+                    else:
+                        rt.learned_max = round(k)
+                    rt.suspect = None
+                    log.info("%s: lamp limits colour temperature to %d K", self.reg.title(lamp_id), round(k))
+                    self.save_state()
                 else:
-                    rt.learned_max = round(k)
-                log.info("%s: lamp limits colour temperature to %d K", self.reg.title(lamp_id), round(k))
-                self.save_state()
+                    rt.suspect = (side, k)
             return
         await self.set_manual(lamp_id, f"изменено на устройстве: {round(k)} K вместо {round(expected)} K")
 
