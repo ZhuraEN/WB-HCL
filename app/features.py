@@ -178,8 +178,18 @@ class Features:
             self.alarm_rt[fid].setdefault("released", set()).add(lamp_id)
         if kind == "night" and fid in self.night_rt:
             self.night_rt[fid]["lamps"].discard(lamp_id)
-        if hand_to_hcl and lamp_id in self.cfg["lamps"]:
-            self.svc.hold(lamp_id)    # HCL sets the colour once the brightness settles
+        # HCL gets back this lamp and every lamp it held back for it (e.g. a group with this member)
+        for hcl_lamp in self.cfg["lamps"]:
+            if self.svc.overlaps(hcl_lamp, lamp_id) and not self.blocking_owner(hcl_lamp):
+                if hand_to_hcl or hcl_lamp != lamp_id:
+                    self.svc.hold(hcl_lamp)    # HCL sets the colour once the brightness settles
+
+    def blocking_owner(self, lamp_id: str) -> str | None:
+        """Owner of this lamp, or of any lamp a command to it would also reach (DALI groups)."""
+        for lid, o in self.owned.items():
+            if self.svc.overlaps(lid, lamp_id):
+                return o.owner
+        return None
 
     def owner_of(self, lamp_id: str) -> str | None:
         o = self.owned.get(lamp_id)

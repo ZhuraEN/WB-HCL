@@ -390,6 +390,7 @@ class Service:
         self.rpc_wait: dict[int, asyncio.Future] = {}
         self.phys: dict[str, tuple[int, int]] = {}   # DALI lamp/group id -> physical K range
         self.dali_fade: dict[str, tuple[float, float]] = {}   # DALI lamp/group id -> (min, max) fade time, s
+        self.dali_members: dict[str, frozenset] = {}   # DALI lamp/group/broadcast id -> lamps it reaches
         self.dali_task: asyncio.Task | None = None
         self.ready = False            # retained state has arrived after connecting
         self.echo: dict[str, list] = {}
@@ -749,8 +750,12 @@ class Service:
         if not info:
             return
         rt = self.rt_of(lamp_id)
-        if rt.manual or self.features.owner_of(lamp_id):
-            return     # manual mode, or the alarm / night light drives the lamp right now
+        if rt.manual:
+            return
+        if self.features.blocking_owner(lamp_id):
+            # the alarm / night light drives this lamp or one reached by the same command
+            # (a group member): nothing from HCL until it lets go; release() resends the colour
+            return
         is_on = rt.on if info["power_control"] else True
         if not is_on and not self.hcl["send_when_off"]:
             return
@@ -772,6 +777,13 @@ class Service:
         rt.grace_until = now + float(self.hcl["grace_s"])
         log.debug("%s <- %s", topic, value)
         await self.pub(topic, value, retain=False)
+
+    def overlaps(self, a: str, b: str) -> bool:
+        """Do commands to a and b reach a common lamp (a DALI group and its member, two groups…)?"""
+        if a == b:
+            return True
+        ma, mb = self.dali_members.get(a), self.dali_members.get(b)
+        return bool(ma and mb and ma & mb)
 
     def hold(self, lamp_id: str) -> None:
         """Brightness is changing: keep colour commands back until it settles."""
@@ -957,6 +969,8 @@ class Service:
             rt.readback_k = k
         if not self.ready or not self.lamp_active(lamp_id) or rt.manual or rt.last_sent_k is None:
             return
+        if self.features.blocking_owner(lamp_id):
+            return     # its colour moves with the alarm / night light, not by a person
         is_on = rt.on if info["power_control"] else True
         if not is_on or now < rt.hold_until:
             return
@@ -1074,6 +1088,7 @@ class Service:
             return
         phys: dict[str, tuple[int, int]] = {}
         fades: dict[str, tuple[float, float]] = {}
+        reach: dict[str, set] = {}
         for gw in gateways or []:
             for bus in gw.get("buses", []):
                 members: dict[int, list] = {}
@@ -1086,6 +1101,12 @@ class Service:
                         log.debug("GetDevice %s: %s", d.get("name"), e)
                         continue
                     cfg = (res or {}).get("config", {})
+                    mid = cfg.get("mqtt_id")
+                    if mid:
+                        reach.setdefault(mid, set()).add(mid)
+                        reach.setdefault(f"{bus['id']}_broadcast", set()).add(mid)
+                        for g in d.get("groups", []):
+                            reach.setdefault(f"{bus['id']}_group_{int(g):02d}", set()).add(mid)
                     ft = cfg.get("fade_time")
                     if cfg.get("mqtt_id") and isinstance(ft, int) and 0 <= ft < len(DALI_FADE_S):
                         f = DALI_FADE_S[ft]
@@ -1115,6 +1136,7 @@ class Service:
                     fades[gid] = (min(fs), max(fs))
         self.phys = phys
         self.dali_fade = fades
+        self.dali_members = {k: frozenset(v) for k, v in reach.items()}
         log.debug("DALI physical ranges: %s", phys)
 
     # -- loops --
@@ -1268,6 +1290,7 @@ class Service:
              "manual": rt.manual, "manual_reason": rt.manual_reason, "manual_at": rt.manual_at,
              "learned_min": rt.learned_min, "learned_max": rt.learned_max,
              "phys": self.phys.get(dev_id),
+             "paused_by": self.features.blocking_owner(dev_id),
              "is_group": bool(re.search(r"(group|broadcast)", dev_id, re.I))}
         if info:
             values = self.reg.devices[dev_id]["values"]

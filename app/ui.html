@@ -823,7 +823,10 @@ function renderLamps() {
     if (!l.present) state = `<span class="tag">нет в MQTT</span>`;
     else if (l.on === true) state = `<span class="tag lit">горит</span>`;
     else if (l.on === false) state = `<span class="tag">выключена</span>`;
-    const mode = l.selected ? (l.manual ? `<span class="tag manual">ручной режим</span>` : `<span class="tag auto">авто</span>`) : "";
+    const by = l.paused_by ? (l.paused_by.startsWith("alarm:") ? "будильник" : "подсветка") : "";
+    const mode = l.selected ? (l.manual ? `<span class="tag manual">ручной режим</span>`
+      : by ? `<span class="tag run" title="Будильник или подсветка ведёт эту лампу или лампу из этой группы. HCL вернёт оттенок, когда они закончат">ведёт ${by}</span>`
+      : `<span class="tag auto">авто</span>`) : "";
     const grp = l.is_group ? `<span class="tag">группа</span>` : "";
     const cur = l.current_k ? `<span><span class="swatch" style="background:${rgb(l.current_k)}"></span>${l.current_k} K</span>` : "";
     const tgt = l.selected && l.target_k ? `<span class="muted small">цель HCL: ${Math.round(l.target_k)} K</span>` : "";
