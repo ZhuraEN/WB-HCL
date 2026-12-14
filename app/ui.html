@@ -173,7 +173,22 @@
   /* alarms on the main page: one compact card each, under the chart */
   .fxw { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin-top:14px; }
   .fxw[hidden] { display:none; }
-  .fxw .fxc { text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:4px; height:auto; color:var(--text); font:inherit; cursor:pointer; }
+  .fxw .fxc { text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:4px; height:auto; color:var(--text); font:inherit; cursor:pointer; position:relative; padding-right:58px; }
+  .fxw .fxc:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* bell: switches the alarm on and off; swings and glows while the dawn runs */
+  .fxbell { position:absolute; top:10px; right:10px; width:40px; height:40px; padding:0; border-radius:50%; display:grid; place-items:center;
+    background:transparent; border:1px solid transparent; color:var(--accent); cursor:pointer; transition:color .25s, background .25s, border-color .25s; }
+  .fxbell:hover { background:color-mix(in srgb, var(--accent) 14%, transparent); border-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+  .fxbell:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .fxbell svg { width:22px; height:22px; overflow:visible; }
+  .fxbell[aria-pressed="false"] { color:var(--muted); }
+  .fxbell .clap { transform-origin:12px 4px; }
+  .fxbell.ring svg { transform-origin:12px 3px; animation:bellSwing 3.2s ease-in-out infinite, bellGlow 3.2s ease-in-out infinite; }
+  .fxbell.ring .clap { animation:bellClap 3.2s ease-in-out infinite; }
+  @keyframes bellSwing { 0%,100% { transform:rotate(0); } 15% { transform:rotate(13deg); } 35% { transform:rotate(-11deg); } 55% { transform:rotate(7deg); } 72% { transform:rotate(-4deg); } 86% { transform:rotate(1deg); } }
+  @keyframes bellClap { 0%,100% { transform:translateX(0); } 15% { transform:translateX(-1.4px); } 35% { transform:translateX(1.2px); } 55% { transform:translateX(-.8px); } 72% { transform:translateX(.4px); } }
+  @keyframes bellGlow { 0%,100% { color:#ffb347; filter:drop-shadow(0 0 2px rgba(255,179,71,.35)); } 50% { color:#ffe2a8; filter:drop-shadow(0 0 9px rgba(255,200,110,.9)); } }
+  @media (prefers-reduced-motion:reduce) { .fxbell.ring svg { animation:bellGlow 3.2s ease-in-out infinite; } .fxbell.ring .clap { animation:none; } }
   .fxw .fxc:hover { border-color:var(--accent); }
   .fxw .fxk { font-size:12px; color:var(--muted); display:flex; align-items:center; gap:8px; }
   .fxw .fxk .tag { margin:0; }
@@ -1166,20 +1181,40 @@ function renderFxWidget() {
   const box = $("fxw");
   const cards = [
     ...S.alarms.map(a => {
-      const st = a.testing ? `<span class="tag run">проверка</span>` : a.running ? `<span class="tag run">идёт рассвет</span>` : "";
+      const st = !a.enabled ? "" : a.testing ? `<span class="tag run">проверка</span>` : a.running ? `<span class="tag run">идёт рассвет</span>` : "";
       const line = !a.enabled ? "Выключен"
         : a.running && a.next_wake ? `Рассвет до <b>${hm(a.next_wake)}</b>`
         : a.next_wake ? `${dayName(a.next_wake)}, рассвет <b>${hm(a.next_start)}–${hm(a.next_wake)}</b>`
         : "В ближайшие дни не сработает";
-      return `<button type="button" class="card fxc${a.enabled ? "" : " off"}" data-sec="secAlarms" data-id="${esc(a.id)}">
-        <span class="fxk">Будильник${st}</span><span class="fxn">${esc(a.name)}</span><span class="fxs">${line}</span></button>`;
+      const ring = a.enabled && (a.running || a.testing);
+      const bellTitle = a.enabled ? (ring ? "Идёт рассвет. Нажмите, чтобы выключить будильник" : "Будильник включён. Нажмите, чтобы выключить") : "Будильник выключен. Нажмите, чтобы включить";
+      return `<div class="card fxc${a.enabled ? "" : " off"}" role="button" tabindex="0" data-sec="secAlarms" data-id="${esc(a.id)}" aria-label="${esc(a.name)}: открыть в настройках">
+        <span class="fxk">Будильник${st}</span><span class="fxn">${esc(a.name)}</span><span class="fxs">${line}</span>
+        <button type="button" class="fxbell${ring ? " ring" : ""}" data-bell="${esc(a.id)}" aria-pressed="${a.enabled}" title="${bellTitle}" aria-label="${bellTitle}">${a.enabled ? BELL : BELL_OFF}</button></div>`;
     }),
   ];
   box.hidden = !cards.length;
   setHTML(box, cards.join(""));
 }
+const BELL = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.6 2H4.4z"/><path d="M12 3v2"/></g><circle class="clap" cx="12" cy="20.6" r="1.7" fill="currentColor"/></svg>';
+const BELL_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l1.6 2H8"/><path d="M12 3v2M3.5 3.5l17 17"/></g><circle cx="12" cy="20.6" r="1.7" fill="currentColor"/></svg>';
+async function toggleAlarm(id) {
+  const a = S.alarms.find(x => x.id === id); if (!a) return;
+  const on = !a.enabled;
+  a.enabled = on; renderFxWidget(); renderAlarms();          // answer the click at once
+  try {
+    await api("/api/alarm", { action:"save", id, alarm:Object.assign({}, a, { enabled:on }) });
+    toast(on ? `Будильник «${a.name}» включён` : `Будильник «${a.name}» выключен`);
+  } catch (err) { a.enabled = !on; renderFxWidget(); renderAlarms(); toast(err.message, true); }
+  refresh();
+}
 $("fxw").addEventListener("click", e => {
+  const bell = e.target.closest("[data-bell]");
+  if (bell) { e.stopPropagation(); toggleAlarm(bell.dataset.bell); return; }
   const c = e.target.closest(".fxc"); if (c) openSettingsAt(c.dataset.sec, c.dataset.id);
+});
+$("fxw").addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.classList.contains("fxc")) { e.preventDefault(); openSettingsAt(e.target.dataset.sec, e.target.dataset.id); }
 });
 
 function renderNights() {
