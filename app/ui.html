@@ -169,6 +169,20 @@
   .lgrp:first-child { margin-top:0; }
   .lgrp + .lamp { border-top:0; }
   .lempty { color:var(--muted); padding:12px 0; }
+  /* alarms on the main page: one compact card each, under the chart */
+  .fxw { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; margin-top:14px; }
+  .fxw[hidden] { display:none; }
+  .fxw .fxc { text-align:left; display:flex; flex-direction:column; align-items:stretch; gap:4px; height:auto; color:var(--text); font:inherit; cursor:pointer; }
+  .fxw .fxc:hover { border-color:var(--accent); }
+  .fxw .fxk { font-size:12px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .fxw .fxk .tag { margin:0; }
+  .fxw .fxn { font-weight:600; font-size:15px; }
+  .fxw .fxs { font-size:13px; color:var(--muted); }
+  .fxw .fxs b { color:var(--text); font-weight:600; }
+  .fxw .fxc.off { opacity:.6; }
+  #settings .fx-list .lamp:first-of-type { border-top:0; }
+  .fx-hl { animation:fxHl 1.6s ease; }
+  @keyframes fxHl { 0%,40% { background:color-mix(in srgb, var(--accent) 18%, transparent); } 100% { background:transparent; } }
   .lamp .excl { margin-top:6px; }
   .lamp .check:has(input:disabled) { opacity:.5; cursor:not-allowed; }
   .fx-list .lamp .ctl { flex-direction:row; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
@@ -285,6 +299,7 @@
     </div>
     <div class="plot" id="plot"><svg id="chart" role="img" aria-label="График цветовой температуры"></svg><div class="tip" id="tip"></div></div>
   </div>
+  <div class="fxw" id="fxw" hidden></div>
 
   <div class="sec"><h2>Лампы</h2></div>
   <div class="card">
@@ -304,22 +319,6 @@
       </select></label>
     </div>
     <div id="lamps"></div>
-  </div>
-
-  <div class="sec"><h2>Биодинамический будильник</h2></div>
-  <div class="card fx-list">
-    <p class="hint">Рассвет в комнате: лампа плавно разгорается от 1 % до заданной яркости к времени пробуждения, оттенок меняется
-      от тёплого к дневному. Лампы, которые к началу уже горят, не трогаются. Любое ваше действие с лампой останавливает для неё рассвет.</p>
-    <div id="alarms"></div>
-    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addAlarm">Добавить будильник</button></div>
-  </div>
-
-  <div class="sec"><h2>Вежливая подсветка</h2></div>
-  <div class="card fx-list">
-    <p class="hint">Ночной свет по датчику движения: выключенные лампы плавно разгораются до небольшой тёплой яркости и плавно гаснут, когда движения нет.
-      Лампы, которые уже горят, не трогаются; если вы сами измените яркость или выключите лампу, подсветка её больше не выключит.</p>
-    <div id="nights"></div>
-    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addNight">Добавить подсветку</button></div>
   </div>
 
   <div class="sec"><h2>Небесный календарь</h2></div>
@@ -357,6 +356,22 @@
     </div>
     <div class="row"><span class="small muted">Пока правки не сохранены, график на главной показывает их пунктиром. Применяются они после сохранения.</span>
       <span class="spacer"></span><button type="button" id="resethcl">Отменить правки</button><button type="button" class="primary" id="savehcl">Сохранить</button></div>
+    </section>
+
+    <section class="fx-list" id="secAlarms">
+      <h2>Биодинамический будильник</h2>
+    <p class="hint">Рассвет в комнате: лампа плавно разгорается от 1 % до заданной яркости к времени пробуждения, оттенок меняется
+      от тёплого к дневному. Лампы, которые к началу уже горят, не трогаются. Любое ваше действие с лампой останавливает для неё рассвет.</p>
+    <div id="alarms"></div>
+    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addAlarm">Добавить будильник</button></div>
+    </section>
+
+    <section class="fx-list" id="secNights">
+      <h2>Вежливая подсветка</h2>
+    <p class="hint">Ночной свет по датчику движения: выключенные лампы плавно разгораются до небольшой тёплой яркости и плавно гаснут, когда движения нет.
+      Лампы, которые уже горят, не трогаются; если вы сами измените яркость или выключите лампу, подсветка её больше не выключит.</p>
+    <div id="nights"></div>
+    <div class="row"><span class="spacer"></span><button type="button" class="primary" id="addNight">Добавить подсветку</button></div>
     </section>
 
     <section>
@@ -496,10 +511,19 @@ $("themeSeg").onclick = e => {
 };
 if (mqLight && mqLight.addEventListener) mqLight.addEventListener("change", () => { if (themeChoice() === "auto") applyTheme(); });
 $("openLook").onclick = () => { $("look").hidden = false; document.body.classList.add("ovopen"); };
-const closeLook = () => { $("look").hidden = true; document.body.classList.remove("ovopen"); };
+const ovSync = () => document.body.classList.toggle("ovopen", [...document.querySelectorAll(".overlay")].some(o => !o.hidden));
+const closeLook = () => { $("look").hidden = true; ovSync(); };
 $("lookDone").onclick = closeLook;
 const openSettings = () => { $("settings").hidden = false; document.body.classList.add("ovopen"); };
-const closeSettings = () => { $("settings").hidden = true; document.body.classList.remove("ovopen"); };
+const closeSettings = () => { $("settings").hidden = true; ovSync(); };
+// open «Настройки» at a section, optionally at one alarm or night light in it
+function openSettingsAt(secId, itemId) {
+  openSettings();
+  const sec = $(secId); if (!sec) return;
+  const el = itemId ? sec.querySelector(`.lamp[data-id="${CSS.escape(itemId)}"]`) : null;
+  (el || sec).scrollIntoView({ block: el ? "center" : "start" });
+  if (el) { el.classList.remove("fx-hl"); void el.offsetWidth; el.classList.add("fx-hl"); }
+}
 $("openSettings").onclick = openSettings; $("openSettings2").onclick = openSettings;
 $("setDone").onclick = closeSettings;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("settings").hidden && $("fx").hidden) closeSettings(); });
@@ -1005,7 +1029,7 @@ async function refresh(force) {
   try { S = await api("/api/state"); }
   catch (e) { $("linkdot").className = "dot bad"; $("linktext").textContent = "Нет связи"; return; }
   renderTiles(); renderLamps(); renderAstro(); fillForms(force); drawChart();
-  renderAlarms(); renderNights(); renderLux();
+  renderAlarms(); renderFxWidget(); renderNights(); renderLux();
   if (!CTLS.length) loadControls().then(() => { renderNights(); });
 }
 async function loadTz() {
@@ -1118,6 +1142,26 @@ function renderAlarms() {
   }).join(""));
 }
 
+function renderFxWidget() {
+  const box = $("fxw");
+  const cards = [
+    ...S.alarms.map(a => {
+      const st = a.testing ? `<span class="tag run">проверка</span>` : a.running ? `<span class="tag run">идёт рассвет</span>` : "";
+      const line = !a.enabled ? "Выключен"
+        : a.running && a.next_wake ? `Рассвет до <b>${hm(a.next_wake)}</b>`
+        : a.next_wake ? `${dayName(a.next_wake)}, рассвет <b>${hm(a.next_start)}–${hm(a.next_wake)}</b>`
+        : "В ближайшие дни не сработает";
+      return `<button type="button" class="card fxc${a.enabled ? "" : " off"}" data-sec="secAlarms" data-id="${esc(a.id)}">
+        <span class="fxk">Будильник${st}</span><span class="fxn">${esc(a.name)}</span><span class="fxs">${line}</span></button>`;
+    }),
+  ];
+  box.hidden = !cards.length;
+  setHTML(box, cards.join(""));
+}
+$("fxw").addEventListener("click", e => {
+  const c = e.target.closest(".fxc"); if (c) openSettingsAt(c.dataset.sec, c.dataset.id);
+});
+
 function renderNights() {
   const box = $("nights");
   if (!S.nights.length) { setHTML(box, `<div class="muted">Подсветок пока нет.</div>`); return; }
@@ -1161,7 +1205,7 @@ $("saveLux").onclick = async () => {
 /* ---- editor overlay ---- */
 let fxKind = null, fxId = null;
 const openFx = () => { $("fx").hidden = false; document.body.classList.add("ovopen"); $("fxBody").scrollTop = 0; };
-const closeFx = () => { $("fx").hidden = true; document.body.classList.remove("ovopen"); fxKind = fxId = null; };
+const closeFx = () => { $("fx").hidden = true; ovSync(); fxKind = fxId = null; };
 $("fxCancel").onclick = closeFx;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("fx").hidden) closeFx(); });
 
